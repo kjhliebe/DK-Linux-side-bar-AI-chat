@@ -20,8 +20,11 @@ Description: ultra-light AI sidebar for Linux with shell control
  Features: model list from /api/tags or /api/models, streaming output,
  photo and file attachments, manual screen capture (camera button),
  optional GUI control (screen capture on AI request plus xdotool/wmctrl
- click and typing), always-on-top toggle, automatic or click-to-run
- command execution (max 3 chained), config stored with 0600 permissions.
+ click and typing), auto-hide drawer tab at the right screen edge,
+ model-load progress gauge (percent and elapsed seconds), UI in Korean,
+ English, Japanese or Chinese, always-on-top toggle, automatic or
+ click-to-run command execution (max 3 chained), config stored with
+ 0600 permissions.
  .
  Screen control needs a capture tool (scrot, gnome-screenshot, imagemagick,
  grim, ...) and, for clicking and typing, xdotool and wmctrl. They are only

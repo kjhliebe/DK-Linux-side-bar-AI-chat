@@ -59,6 +59,10 @@ class Widget:
         self._geometry = ""
         self._title = ""
         self._over = False
+        self._alpha = 1.0
+        self._viewable = True
+        self._attrs = {}
+        self.place_info = {}
         self.focus_calls = 0     # focus_set() 호출 횟수(테스트 확인용)
         self.focus_forced = 0    # focus_force() 호출 횟수(테스트 확인용)
         if master is not None and hasattr(master, "children"):
@@ -84,7 +88,24 @@ class Widget:
 
     def place(self, **kw):
         self.packed = True
+        self.place_info = dict(kw)
         return self
+
+    def place_forget(self):
+        self.packed = False
+        self.place_info = {}
+
+    def lift(self):
+        return None
+
+    def withdraw(self):
+        self._viewable = False
+
+    def deiconify(self):
+        self._viewable = True
+
+    def winfo_viewable(self):
+        return self._viewable
 
     # --- config -------------------------------------------------------
     def configure(self, **kw):
@@ -110,7 +131,20 @@ class Widget:
 
     # --- events -------------------------------------------------------
     def bind(self, sequence=None, func=None, add=None):
-        if sequence is not None:
+        if sequence is None:
+            return ""
+        if func is None:
+            self._binds.pop(sequence, None)
+            return ""
+        if add == "+":
+            existing = self._binds.get(sequence)
+            if existing is None:
+                self._binds[sequence] = [func]
+            elif isinstance(existing, list):
+                existing.append(func)
+            else:
+                self._binds[sequence] = [existing, func]
+        else:
             self._binds[sequence] = func
         return ""
 
@@ -118,8 +152,12 @@ class Widget:
         self._binds.pop(sequence, None)
 
     def event_generate(self, sequence, **kw):
-        callback = self._binds.get(sequence)
-        if callback:
+        handlers = self._binds.get(sequence)
+        if not handlers:
+            return
+        if not isinstance(handlers, list):
+            handlers = [handlers]
+        for callback in list(handlers):
             callback(SimpleNamespace(**kw))
 
     def after(self, ms, func=None, *args):
@@ -202,6 +240,18 @@ class Widget:
         return self._over
 
     def attributes(self, *args):
+        if len(args) == 2:
+            key, value = args
+            if key == "-alpha":
+                self._alpha = float(value)
+                return self._alpha
+            self._attrs[key] = value
+            return value
+        if len(args) == 1:
+            key = args[0]
+            if key == "-alpha":
+                return self._alpha
+            return self._attrs.get(key, 0)
         return 0
 
     def tk_popup(self, x, y, entry=""):
@@ -346,6 +396,15 @@ class Menu(Widget):
 
     def labels(self):
         return [entry["label"] for entry in self.entries]
+
+    def index(self, index):
+        if index == "end":
+            return len(self.entries) - 1
+        return index
+
+    def delete(self, first, last=None):
+        if first == 0 and last in ("end", None):
+            self.entries = []
 
     def invoke_label(self, label):
         for entry in self.entries:

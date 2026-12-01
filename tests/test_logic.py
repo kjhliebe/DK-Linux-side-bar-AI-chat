@@ -57,6 +57,10 @@ class MockHandler(BaseHTTPRequestHandler):
         if self.path == "/api/tags":
             self.server.call_count += 1
             self._send(200, json.dumps(self.server.tags).encode())
+        elif self.path == "/api/ps":
+            self.server.ps_calls += 1
+            body = {"models": [{"name": name, "model": name} for name in self.server.ps]}
+            self._send(200, json.dumps(body).encode())
         elif self.path == "/api/version":
             self._send(200, b'{"version":"0.5.0"}')
         else:
@@ -74,6 +78,9 @@ class MockHandler(BaseHTTPRequestHandler):
             return
         self.server.requests.append(payload)
         script = self.server.pick(payload)
+        if self.server.delay_first:
+            # 모델을 메모리에 올리는 동안처럼 첫 응답을 늦춘다
+            time.sleep(self.server.delay_first)
 
         if isinstance(script, tuple):  # (status, body)
             status, body = script
@@ -95,12 +102,15 @@ class MockHandler(BaseHTTPRequestHandler):
 
 
 class MockOllama(ThreadingHTTPServer):
-    def __init__(self, tags=None, responses=None):
+    def __init__(self, tags=None, responses=None, ps=None, delay_first=0.0):
         super().__init__(("127.0.0.1", 0), MockHandler)
         self.tags = tags if tags is not None else TAGS_PAYLOAD
         self.responses = list(responses or [])
+        self.ps = list(ps or [])
+        self.delay_first = float(delay_first or 0.0)
         self.requests = []
         self.call_count = 0
+        self.ps_calls = 0
         self._lock = threading.Lock()
         self._thread = None
 
@@ -512,8 +522,8 @@ class TestBorderlessConfig(unittest.TestCase):
         self.assertIs(ai_bar.normalize_config({"borderless": 0})["borderless"], False)
         self.assertIs(ai_bar.normalize_config({})["borderless"], False)
 
-    def test_version_is_1_1_1(self):
-        self.assertEqual(ai_bar.APP_VERSION, "1.1.1")
+    def test_version_is_1_2_0(self):
+        self.assertEqual(ai_bar.APP_VERSION, "1.2.0")
 
 
 class TestConfigSecurity(unittest.TestCase):
@@ -1607,6 +1617,663 @@ class TestGuiSmoke(unittest.TestCase):
             if ai_bar.active_model(app.cfg):
                 return
             time.sleep(0.02)
+
+
+# ---------------------------------------------------------------------------
+# 1.2.0 — 다국어 (i18n: ko / en / ja / zh)
+# ---------------------------------------------------------------------------
+class TestI18n(unittest.TestCase):
+    def tearDown(self):
+        ai_bar.set_language("ko")
+
+    def test_every_key_has_all_four_languages(self):
+        self.assertEqual(list(ai_bar.LANGUAGES), ["ko", "en", "ja", "zh"])
+        for key, entry in ai_bar.TEXT.items():
+            self.assertIsInstance(entry, dict, key)
+            for code in ai_bar.LANGUAGES:
+                self.assertIn(code, entry, key)
+                self.assertTrue(str(entry[code]).strip(), key)
+
+    def test_default_language_is_korean(self):
+        self.assertEqual(ai_bar.DEFAULT_CONFIG["language"], "ko")
+        self.assertEqual(ai_bar.normalize_config({})["language"], "ko")
+        self.assertEqual(ai_bar.normalize_config({"language": "klingon"})["language"], "ko")
+
+    def test_switch_language_changes_text(self):
+        texts = {}
+        for code in ai_bar.LANGUAGES:
+            ai_bar.set_language(code)
+            texts[code] = ai_bar.tr("button.send")
+        self.assertEqual(texts["ko"], "전송 ⏎")
+        self.assertEqual(texts["en"], "Send ⏎")
+        self.assertEqual(texts["ja"], "送信 ⏎")
+        self.assertEqual(texts["zh"], "发送 ⏎")
+        self.assertEqual(len(set(texts.values())), 4)
+        self.assertEqual(ai_bar.get_language(), "zh")
+
+    def test_format_kwargs(self):
+        ai_bar.set_language("en")
+        text = ai_bar.tr("note.pending", count=2)
+        self.assertIn("2", text)
+        self.assertIn("auto-run", text)
+
+    def test_unknown_key_returns_key(self):
+        self.assertEqual(ai_bar.tr("no.such.key"), "no.such.key")
+
+    def test_language_from_value(self):
+        self.assertEqual(ai_bar.language_from_value("en"), "en")
+        self.assertEqual(ai_bar.language_from_value("English (en)"), "en")
+        self.assertEqual(ai_bar.language_from_value("日本語 (ja)"), "ja")
+        self.assertEqual(ai_bar.language_from_value("中文 (zh)"), "zh")
+        self.assertEqual(ai_bar.language_from_value("xx"), "ko")
+        self.assertEqual(ai_bar.language_from_value(None), "ko")
+        self.assertEqual(ai_bar.language_label("ja"), "日本語 (ja)")
+
+    def test_config_roundtrip_keeps_language(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.json")
+            cfg = ai_bar.normalize_config({"language": "ja"})
+            self.assertTrue(ai_bar.save_config(cfg, path))
+            self.assertEqual(ai_bar.load_config(path)["language"], "ja")
+
+    def test_backend_messages_follow_language(self):
+        ai_bar.set_language("en")
+        self.assertIn("Choose a model", ai_bar.tr("note.need_model"))
+        error = ai_bar._explain_error("model 'x' not found")
+        self.assertIn("ollama list", error)
+        self.assertIn("ollama pull", error)
+        self.assertNotIn("모델", error)
+
+
+# ---------------------------------------------------------------------------
+# 1.2.0 — 모델 로드 진행률 (실측 % · /api/ps · 부드러운 워밍업 곡선)
+# ---------------------------------------------------------------------------
+class TestWarmupTracker(unittest.TestCase):
+    def tearDown(self):
+        ai_bar.set_language("ko")
+
+    def test_starts_at_zero_and_stays_under_ceiling(self):
+        tracker = ai_bar.WarmupTracker(loaded=False, load_seconds=3.0)
+        self.assertEqual(tracker.percent(0), 0)
+        values = [tracker.percent(s) for s in (0.2, 0.5, 1, 2, 4, 8, 20, 600)]
+        self.assertEqual(values, sorted(values))
+        self.assertLess(values[-1], 96)
+        self.assertGreater(values[4], 50)  # 4초쯤이면 절반을 넘는다
+
+    def test_loaded_model_reaches_progress_faster(self):
+        loaded = ai_bar.WarmupTracker(loaded=True, load_seconds=6.0, ready_seconds=0.8)
+        loading = ai_bar.WarmupTracker(loaded=False, load_seconds=6.0, ready_seconds=0.8)
+        self.assertGreater(loaded.percent(1.0), loading.percent(1.0))
+
+    def test_real_percent_wins_and_never_goes_back(self):
+        tracker = ai_bar.WarmupTracker(loaded=False)
+        tracker.feed(12)
+        self.assertEqual(tracker.percent(0.1), 12)
+        self.assertEqual(tracker.stage(), "pull")
+        tracker.feed(80)
+        self.assertEqual(tracker.percent(0.1), 80)
+        tracker.feed(40)
+        self.assertEqual(tracker.percent(0.1), 80)
+        self.assertIn("80%", tracker.label(0.1))
+
+    def test_stages(self):
+        self.assertEqual(ai_bar.WarmupTracker(loaded=False).stage(), "load")
+        self.assertEqual(ai_bar.WarmupTracker(loaded=True).stage(), "ready")
+        self.assertEqual(ai_bar.WarmupTracker(loaded=None).stage(), "wait")
+
+    def test_label_has_percent_and_seconds(self):
+        tracker = ai_bar.WarmupTracker(loaded=False, load_seconds=3.0)
+        text = tracker.label(4.0)
+        self.assertIn("%", text)
+        self.assertIn("(4s)", text)
+        self.assertIn("불러오는 중", text)
+        ai_bar.set_language("en")
+        self.assertIn("Loading model", tracker.label(4.0))
+
+    def test_done_event_is_hundred(self):
+        event = ai_bar.WarmupTracker.done_event(1.5)
+        self.assertEqual(event["type"], "progress")
+        self.assertEqual(event["percent"], 100)
+        self.assertEqual(event["stage"], "done")
+
+    def test_event_shape(self):
+        tracker = ai_bar.WarmupTracker(loaded=False)
+        event = tracker.event()
+        self.assertEqual(event["type"], "progress")
+        self.assertIn(event["stage"], ("load", "ready", "wait", "pull"))
+        self.assertGreaterEqual(event["elapsed"], 0)
+
+
+class TestOllamaPs(unittest.TestCase):
+    def test_parse_ps_payload(self):
+        payload = {"models": [{"name": "llama3.2:3b"}, {"model": "qwen2.5-coder:1.5b"}, {}, "x"]}
+        self.assertEqual(ai_bar.parse_ps_payload(payload),
+                         ["llama3.2:3b", "qwen2.5-coder:1.5b"])
+        self.assertEqual(ai_bar.parse_ps_payload(None), [])
+        self.assertEqual(ai_bar.parse_ps_payload({"models": "nope"}), [])
+
+    def test_model_name_matches_ignores_latest_tag(self):
+        self.assertTrue(ai_bar.model_name_matches("llama3.2", "llama3.2:latest"))
+        self.assertTrue(ai_bar.model_name_matches("qwen2.5-coder:1.5b", "qwen2.5-coder:1.5b"))
+        self.assertFalse(ai_bar.model_name_matches("llama3.2:3b", "qwen2.5-coder:1.5b"))
+        self.assertFalse(ai_bar.model_name_matches("", "x"))
+
+    def test_stream_progress_percent(self):
+        self.assertEqual(ai_bar.stream_progress_percent({"completed": 5, "total": 10}), 50.0)
+        self.assertIsNone(ai_bar.stream_progress_percent({"completed": 5}))
+        self.assertIsNone(ai_bar.stream_progress_percent({"total": 0, "completed": 1}))
+        self.assertIsNone(ai_bar.stream_progress_percent(None))
+
+    def test_is_model_loaded(self):
+        server = MockOllama(ps=["qwen2.5-coder:1.5b"]).start()
+        try:
+            client = ai_bar.OllamaClient(server.url, timeout=5)
+            self.assertIs(client.is_model_loaded("qwen2.5-coder:1.5b"), True)
+            self.assertIs(client.is_model_loaded("llama3.2:3b"), False)
+            self.assertIs(client.is_model_loaded(""), None)
+            self.assertGreaterEqual(server.ps_calls, 2)
+        finally:
+            server.stop()
+
+    def test_is_model_loaded_unknown_when_server_down(self):
+        client = ai_bar.OllamaClient("http://127.0.0.1:1", timeout=1)
+        self.assertIsNone(client.is_model_loaded("llama3.2:3b"))
+
+
+class TestSessionProgress(unittest.TestCase):
+    def tearDown(self):
+        ai_bar.set_language("ko")
+
+    def _session(self, server, **kw):
+        params = dict(model="qwen2.5-coder:1.5b", auto_exec=True, max_runs=3, options={},
+                      progress_interval=0.05, warmup_load_seconds=0.3, warmup_ready_seconds=0.2)
+        params.update(kw)
+        client = ai_bar.OllamaClient(server.url, timeout=10)
+        return ai_bar.Session(client, FakeRunner(), **params)
+
+    def test_progress_events_before_first_token(self):
+        server = MockOllama(responses=["모델 준비 완료"], ps=[], delay_first=0.4).start()
+        try:
+            session = self._session(server)
+            events = list(session.run_turn("안녕"))
+        finally:
+            server.stop()
+        kinds = [event["type"] for event in events]
+        progress = [event for event in events if event["type"] == "progress"]
+        self.assertGreaterEqual(len(progress), 2)
+        self.assertEqual(progress[-1]["percent"], 100)
+        self.assertEqual(progress[-1]["stage"], "done")
+        waiting = [event for event in progress if event["stage"] != "done"]
+        self.assertTrue(waiting)
+        self.assertEqual(waiting[0]["stage"], "load")  # /api/ps 가 비었으니 로딩 중
+        percents = [event["percent"] for event in waiting]
+        self.assertEqual(percents, sorted(percents))
+        self.assertLess(percents[-1], 100)
+        self.assertIn("%", waiting[0]["text"])
+        first_delta = kinds.index("delta")
+        self.assertEqual(kinds[first_delta - 1], "progress")
+        self.assertEqual(events[first_delta - 1]["percent"], 100)
+        self.assertEqual(kinds[-1], "done")
+        self.assertIn("모델 준비 완료", "".join(e["text"] for e in events if e["type"] == "delta"))
+
+    def test_loaded_model_shows_ready_stage(self):
+        server = MockOllama(responses=["응답"], ps=["qwen2.5-coder:1.5b"], delay_first=0.3).start()
+        try:
+            session = self._session(server)
+            events = list(session.run_turn("안녕"))
+        finally:
+            server.stop()
+        stages = {event["stage"] for event in events
+                  if event["type"] == "progress" and event["stage"] != "done"}
+        self.assertEqual(stages, {"ready"})
+
+    def test_warm_check_override_wins(self):
+        server = MockOllama(responses=["응답"], ps=[], delay_first=0.25).start()
+        try:
+            session = self._session(server, warm_check=lambda: True)
+            events = list(session.run_turn("안녕"))
+        finally:
+            server.stop()
+        stages = {event["stage"] for event in events
+                  if event["type"] == "progress" and event["stage"] != "done"}
+        self.assertEqual(stages, {"ready"})
+        self.assertEqual(server.ps_calls, 0)  # 직접 정한 값을 쓰면 /api/ps 를 묻지 않는다
+
+    def test_fast_reply_has_no_progress_noise(self):
+        server = MockOllama(responses=["빠른 응답"]).start()
+        try:
+            session = self._session(server)
+            events = list(session.run_turn("안녕"))
+        finally:
+            server.stop()
+        self.assertFalse([e for e in events if e["type"] == "progress"])
+
+    def test_stream_progress_feed_reaches_tracker(self):
+        tracker = ai_bar.WarmupTracker(loaded=False)
+        tracker.feed(ai_bar.stream_progress_percent({"completed": 3, "total": 4}))
+        self.assertEqual(tracker.percent(), 75)
+
+    def test_second_turn_reuses_loaded_model_hint(self):
+        server = MockOllama(responses=["첫 응답", "둘째 응답"], ps=[], delay_first=0.25).start()
+        try:
+            session = self._session(server)
+            list(session.run_turn("하나"))
+            after_first = server.ps_calls
+            events = list(session.run_turn("둘"))
+        finally:
+            server.stop()
+        self.assertEqual(server.ps_calls, after_first)  # 두 번째 턴은 묻지 않는다
+        stages = {event["stage"] for event in events
+                  if event["type"] == "progress" and event["stage"] != "done"}
+        self.assertEqual(stages, {"ready"})
+
+
+# ---------------------------------------------------------------------------
+# 1.2.0 — 서랍(자동 숨김) 상태 기계
+# ---------------------------------------------------------------------------
+class FakeDrawerView:
+    def __init__(self, alpha_supported=True):
+        self.alpha_supported = alpha_supported
+        self.calls = []
+        self.notes = []
+        self.alpha = "unset"
+
+    def drawer_hide_panel(self):
+        self.calls.append("hide_panel")
+
+    def drawer_show_panel(self):
+        self.calls.append("show_panel")
+
+    def drawer_show_tab(self):
+        self.calls.append("show_tab")
+
+    def drawer_hide_tab(self):
+        self.calls.append("hide_tab")
+
+    def drawer_set_tab_alpha(self, alpha):
+        self.alpha = alpha
+        self.calls.append(("alpha", alpha))
+
+    def drawer_set_tab_hover(self, hovering):
+        self.calls.append(("hover", bool(hovering)))
+
+    def drawer_focus_input(self):
+        self.calls.append("focus_input")
+
+    def drawer_note(self, key, **fmt):
+        self.notes.append((key, fmt))
+
+
+class TestDrawerLogic(unittest.TestCase):
+    def test_tab_geometry_keeps_thin_tab_at_right_edge(self):
+        self.assertEqual(ai_bar.drawer_tab_geometry(1920, 1080, 20), "20x1080+1900+0")
+        self.assertEqual(ai_bar.drawer_tab_geometry(1920, 1080, 8), "8x1080+1912+0")
+        # 폭은 8~48px 사이로 제한된다(화면 오른쪽 끝)
+        self.assertEqual(ai_bar.drawer_tab_geometry(1920, 1080, 200), "200x1080+1720+0")
+        self.assertEqual(ai_bar.drawer_tab_geometry(800, 600, 4), "8x600+792+0")
+
+    def test_panel_geometry_at_right_edge(self):
+        self.assertEqual(ai_bar.drawer_panel_geometry(1920, 1080, 380), "380x1080+1540+0")
+
+    def test_alpha_values(self):
+        self.assertEqual(ai_bar.drawer_alpha_for(False, True), 0.25)
+        self.assertEqual(ai_bar.drawer_alpha_for(True, True), 0.85)
+        self.assertIsNone(ai_bar.drawer_alpha_for(True, False))
+
+    def test_collapse_and_expand_sequence(self):
+        view = FakeDrawerView()
+        drawer = ai_bar.DrawerController(view, enabled=True)
+        self.assertEqual(drawer.state, "expanded")
+        self.assertTrue(drawer.collapse())
+        self.assertEqual(drawer.state, "collapsed")
+        self.assertIn("hide_panel", view.calls)
+        self.assertIn("show_tab", view.calls)
+        self.assertEqual(view.alpha, 0.25)
+        self.assertEqual(view.notes[-1][0], "note.drawer_collapsed")
+        self.assertFalse(drawer.collapse())
+        self.assertTrue(drawer.expand())
+        self.assertIn("focus_input", view.calls)
+        self.assertIn("hide_tab", view.calls)
+        self.assertEqual(view.notes[-1][0], "note.drawer_expanded")
+
+    def test_hover_changes_alpha(self):
+        view = FakeDrawerView()
+        drawer = ai_bar.DrawerController(view)
+        drawer.collapse()
+        self.assertEqual(drawer.hover_tab(True), 0.85)
+        self.assertTrue(drawer.hovering)
+        self.assertEqual(drawer.hover_tab(False), 0.25)
+        self.assertFalse(drawer.hovering)
+
+    def test_hover_ignored_while_expanded(self):
+        view = FakeDrawerView()
+        drawer = ai_bar.DrawerController(view)
+        self.assertIsNone(drawer.hover_tab(True))
+
+    def test_without_alpha_support_uses_fallback_style(self):
+        view = FakeDrawerView(alpha_supported=False)
+        drawer = ai_bar.DrawerController(view)
+        drawer.collapse()
+        self.assertIsNone(view.alpha)
+
+    def test_disabled_drawer_does_nothing(self):
+        view = FakeDrawerView()
+        drawer = ai_bar.DrawerController(view, enabled=False)
+        self.assertFalse(drawer.collapse())
+        self.assertEqual(view.notes[-1][0], "note.drawer_disabled")
+        self.assertNotIn("hide_panel", view.calls)
+
+    def test_disabling_drawer_expands_again(self):
+        view = FakeDrawerView()
+        drawer = ai_bar.DrawerController(view)
+        drawer.collapse()
+        drawer.set_enabled(False)
+        self.assertEqual(drawer.state, "expanded")
+        self.assertIn("hide_tab", view.calls)
+
+    def test_click_tab_expands(self):
+        view = FakeDrawerView()
+        drawer = ai_bar.DrawerController(view)
+        drawer.collapse()
+        self.assertTrue(drawer.click_tab())
+        self.assertEqual(drawer.state, "expanded")
+
+    def test_toggle(self):
+        drawer = ai_bar.DrawerController(FakeDrawerView())
+        self.assertTrue(drawer.toggle())
+        self.assertEqual(drawer.state, "collapsed")
+        self.assertTrue(drawer.toggle())
+        self.assertEqual(drawer.state, "expanded")
+
+
+# ---------------------------------------------------------------------------
+# 1.2.0 — GUI 스모크: 서랍 · 진행률 · 언어 전환
+# ---------------------------------------------------------------------------
+class NewGuiCase(unittest.TestCase):
+    """1.2.0 기능용 공통 준비(가짜 tk + 임시 설정 + 목 서버)."""
+
+    def setUp(self):
+        self.server = MockOllama(ps=[]).start()
+        self._orig_tk = (ai_bar.tk, ai_bar.ttk, ai_bar.tkfont, ai_bar.filedialog)
+        ai_bar.tk = fake_tk
+        ai_bar.ttk = fake_tk.ttk
+        ai_bar.tkfont = fake_tk.font
+        ai_bar.filedialog = fake_tk
+        self._cfg_env_before = os.environ.get("AI_BAR_CONFIG")
+        handle, self._cfg_path = tempfile.mkstemp(suffix="-ai-bar.json")
+        os.close(handle)
+        os.unlink(self._cfg_path)
+        os.environ["AI_BAR_CONFIG"] = self._cfg_path
+        self.cfg = dict(ai_bar.DEFAULT_CONFIG)
+        self.cfg["models"] = dict(ai_bar.DEFAULT_CONFIG["models"])
+        self.cfg.update({"ollama_url": self.server.url, "models": {"ollama": "qwen2.5-coder:1.5b"}})
+        self.root = fake_tk.Tk()
+        self.app = ai_bar.AIBarApp(self.root, self.cfg)
+
+    def tearDown(self):
+        self.server.stop()
+        ai_bar.tk, ai_bar.ttk, ai_bar.tkfont, ai_bar.filedialog = self._orig_tk
+        ai_bar.set_language("ko")
+        if self._cfg_env_before is None:
+            os.environ.pop("AI_BAR_CONFIG", None)
+        else:
+            os.environ["AI_BAR_CONFIG"] = self._cfg_env_before
+        for suffix in ("", ".tmp"):
+            try:
+                os.unlink(self._cfg_path + suffix)
+            except OSError:
+                pass
+
+    def _drain(self, timeout=5.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            while True:
+                try:
+                    self.app._handle(self.app.events.get_nowait())
+                except __import__("queue").Empty:
+                    break
+            if not self.app.busy and self.app.events.empty():
+                return
+            time.sleep(0.02)
+
+
+class TestDrawerGui(NewGuiCase):
+    def test_edge_handle_when_enabled(self):
+        self.assertTrue(self.app.drawer.enabled)
+        self.assertIsNotNone(self.app.edge)
+        self.assertIsNotNone(self.app.edge_btn)
+        self.assertTrue(self.app.edge.packed)
+        self.assertFalse(self.app.edge_btn.packed)  # 호버 전에는 숨어 있다
+
+    def test_edge_hover_shows_arrow(self):
+        self.app.edge.event_generate("<Enter>", x=2, y=300)
+        self.assertTrue(self.app.edge_btn.packed)
+        self.assertEqual(self.app.edge_btn.cget("text"), "▶")
+        self.app.edge.event_generate("<Leave>", x=2, y=300)
+        self.assertFalse(self.app.edge_btn.packed)
+
+    def test_moving_from_edge_onto_arrow_keeps_it_visible(self):
+        """핸들 → ▶ 버튼으로 포인터가 옴겨도(NotifyInferior) 버튼이 사라지면 안 된다."""
+        self.app.edge.event_generate("<Enter>", x=2, y=300)
+        self.assertTrue(self.app.edge_btn.packed)
+        self.app.edge.event_generate("<Leave>", detail="NotifyInferior", x=2, y=300)
+        self.assertTrue(self.app.edge_btn.packed)
+        self.app.edge_btn.event_generate("<Leave>", x=2, y=300)
+        self.assertFalse(self.app.edge_btn.packed)
+
+    def test_tab_leave_ignores_move_into_label(self):
+        self.app._drawer_collapse()
+        self.app.tab_label.event_generate("<Enter>", x=5, y=5)
+        self.assertAlmostEqual(self.app.tab_window._alpha, 0.85, places=2)
+        self.app.tab_window.event_generate("<Leave>", detail="NotifyInferior", x=5, y=5)
+        self.assertAlmostEqual(self.app.tab_window._alpha, 0.85, places=2)
+        self.app.tab_window.event_generate("<Leave>", x=5, y=5)
+        self.assertAlmostEqual(self.app.tab_window._alpha, 0.25, places=2)
+
+    def test_collapse_hides_panel_and_leaves_thin_tab(self):
+        self.assertTrue(self.app._drawer_collapse())
+        self.assertEqual(self.app.drawer.state, "collapsed")
+        self.assertFalse(self.root._viewable)  # 메인 창 숨김
+        self.assertIsNotNone(self.app.tab_window)
+        self.assertTrue(self.app.tab_window._viewable)
+        self.assertEqual(self.app.tab_window._geometry, "20x1080+1900+0")
+        self.assertAlmostEqual(self.app.tab_window._alpha, 0.25, places=2)
+        self.assertIn("서랍으로 접었습니다", self.app.chat.buffer)
+
+    def test_tab_hover_brightens_and_leave_dims(self):
+        self.app._drawer_collapse()
+        self.app.tab_label.event_generate("<Enter>", x=5, y=5)
+        self.assertAlmostEqual(self.app.tab_window._alpha, 0.85, places=2)
+        self.app.tab_label.event_generate("<Leave>", x=5, y=5)
+        self.assertAlmostEqual(self.app.tab_window._alpha, 0.25, places=2)
+
+    def test_click_tab_restores_panel_and_input_focus(self):
+        self.app._drawer_collapse()
+        before = self.app.input.focus_calls
+        self.app.tab_label.event_generate("<Button-1>", x=5, y=5)
+        self.assertTrue(self.root._viewable)
+        self.assertEqual(self.app.drawer.state, "expanded")
+        self.assertFalse(self.app.tab_window._viewable)
+        self.assertGreater(self.app.input.focus_calls, before)
+        self.assertEqual(self.root._geometry, "380x1080+1540+0")
+        self.assertIn("서랍에서 다시 열었습니다", self.app.chat.buffer)
+
+    def test_drawer_off_has_no_edge_and_refuses(self):
+        cfg = dict(ai_bar.DEFAULT_CONFIG)
+        cfg.update({"ollama_url": self.server.url, "models": {"ollama": "qwen2.5-coder:1.5b"},
+                    "drawer": False})
+        app = ai_bar.AIBarApp(fake_tk.Tk(), cfg)
+        self.assertFalse(app.drawer.enabled)
+        self.assertEqual(int(app.edge.cget("width") or 0), 0)  # 폭 0 = 보이지 않는 핸들
+        self.assertFalse(app._drawer_collapse())
+        self.assertIn("서랍(자동 숨김)이 꺼져 있습니다", app.chat.buffer)
+
+    def test_enabling_drawer_in_settings_widens_handle(self):
+        cfg = dict(ai_bar.DEFAULT_CONFIG)
+        cfg.update({"ollama_url": self.server.url, "models": {"ollama": "qwen2.5-coder:1.5b"},
+                    "drawer": False})
+        app = ai_bar.AIBarApp(fake_tk.Tk(), cfg)
+        self.assertEqual(int(app.edge.cget("width") or 0), 0)
+        dialog = ai_bar.SettingsDialog(app)
+        dialog.drawer_var.set(True)
+        dialog.save()
+        self.assertTrue(app.drawer.enabled)
+        self.assertEqual(int(app.edge.cget("width")), ai_bar.DRAWER_HANDLE_WIDTH)
+        self.assertTrue(app._drawer_collapse())
+
+    def test_alpha_supported_probe(self):
+        self.assertTrue(self.app.alpha_supported)  # fake_tk 는 -alpha 를 기억한다
+
+
+class TestProgressGui(NewGuiCase):
+    def test_progress_event_updates_status_and_gauge(self):
+        self.app._handle({"type": "progress", "percent": 65, "stage": "load",
+                          "elapsed": 4.0, "text": "모델 불러오는 중… 65% (4s)"})
+        self.assertEqual(self.app.status_label.cget("text"), "모델 불러오는 중… 65% (4s)")
+        self.assertTrue(self.app.progress_frame.packed)
+        self.assertAlmostEqual(float(self.app.progress_fill.place_info.get("relwidth")), 0.65, places=3)
+
+    def test_done_event_fills_gauge_then_hides(self):
+        self.app._handle({"type": "progress", "percent": 60, "stage": "load", "text": "60%"})
+        self.app._handle({"type": "progress", "percent": 100, "stage": "done", "text": "100%"})
+        self.assertAlmostEqual(float(self.app.progress_fill.place_info.get("relwidth")), 1.0, places=3)
+        self.assertTrue(any(call[1] == self.app._hide_progress for call in self.root._after))
+        self.app._hide_progress()
+        self.assertFalse(self.app.progress_frame.packed)
+
+    def test_delta_hides_gauge(self):
+        self.app._handle({"type": "progress", "percent": 40, "stage": "load", "text": "40%"})
+        self.assertTrue(self.app.progress_frame.packed)
+        self.app._handle({"type": "delta", "text": "네"})
+        self.assertFalse(self.app.progress_frame.packed)
+        self.assertIn("네", self.app.chat.buffer)
+
+    def test_send_flow_shows_progress_for_slow_model(self):
+        self.server.delay_first = 0.4
+        self.server.responses = ["늦은 응답입니다"]
+        self.app.input.insert("1.0", "안녕")
+        self.app._on_send()
+        self._drain()
+        self.assertIn("늦은 응답입니다", self.app.chat.buffer)
+        self.assertFalse(self.app.progress_frame.packed)
+        self.assertEqual(self.app.status_label.cget("text"), "대기")
+
+
+class TestI18nGui(NewGuiCase):
+    def test_app_labels_in_english(self):
+        cfg = dict(ai_bar.DEFAULT_CONFIG)
+        cfg.update({"ollama_url": self.server.url, "models": {"ollama": "qwen2.5-coder:1.5b"},
+                    "language": "en"})
+        app = ai_bar.AIBarApp(fake_tk.Tk(), cfg)
+        self.assertEqual(app.send_btn.cget("text"), "Send ⏎")
+        self.assertEqual(app.stop_btn.cget("text"), "■ Stop")
+        self.assertEqual(app.top_check.cget("text"), "Always on top")
+        self.assertEqual(app.status_label.cget("text"), "Ready")
+        self.assertIn("Chat in the right sidebar", app.chat.buffer)
+        self.assertEqual(app.version_label.cget("text"), "v1.2.0")
+
+    def test_all_four_languages_build(self):
+        for code in ai_bar.LANGUAGES:
+            cfg = dict(ai_bar.DEFAULT_CONFIG)
+            cfg.update({"ollama_url": self.server.url, "models": {"ollama": "qwen2.5-coder:1.5b"},
+                        "language": code})
+            app = ai_bar.AIBarApp(fake_tk.Tk(), cfg)
+            self.assertEqual(ai_bar.get_language(), code)
+            self.assertEqual(app.send_btn.cget("text"), ai_bar.tr("button.send"))
+            self.assertEqual(app.status_label.cget("text"), ai_bar.tr("status.idle"))
+
+    def test_settings_dialog_offers_four_languages(self):
+        dialog = ai_bar.SettingsDialog(self.app)
+        self.assertEqual(dialog.language_combo.get_values(),
+                         ["한국어 (ko)", "English (en)", "日本語 (ja)", "中文 (zh)"])
+        self.assertEqual(dialog.language_var.get(), "한국어 (ko)")
+
+    def test_settings_language_change_applies_without_restart(self):
+        dialog = ai_bar.SettingsDialog(self.app)
+        self.assertEqual(self.app.send_btn.cget("text"), "전송 ⏎")
+        dialog.language_var.set("日本語 (ja)")
+        dialog.save()
+        self.assertEqual(self.app.cfg["language"], "ja")
+        self.assertEqual(ai_bar.get_language(), "ja")
+        self.assertEqual(self.app.send_btn.cget("text"), "送信 ⏎")
+        self.assertEqual(self.app.top_check.cget("text"), "常に手前")
+        self.assertEqual(self.app.status_label.cget("text"), "待機")
+        self.assertIn("言語: 日本語 (ja)", self.app.chat.buffer)
+        self.assertEqual(ai_bar.load_config(self._cfg_path)["language"], "ja")
+        again = ai_bar.SettingsDialog(self.app)
+        self.assertEqual(again.language_var.get(), "日本語 (ja)")
+
+    def test_settings_language_to_chinese_and_back(self):
+        dialog = ai_bar.SettingsDialog(self.app)
+        dialog.language_var.set("中文 (zh)")
+        dialog.save()
+        self.assertEqual(self.app.send_btn.cget("text"), "发送 ⏎")
+        dialog = ai_bar.SettingsDialog(self.app)
+        dialog.language_var.set("한국어 (ko)")
+        dialog.save()
+        self.assertEqual(self.app.send_btn.cget("text"), "전송 ⏎")
+        self.assertEqual(ai_bar.load_config(self._cfg_path)["language"], "ko")
+
+    def test_settings_saves_drawer_checkbox(self):
+        dialog = ai_bar.SettingsDialog(self.app)
+        self.assertTrue(dialog.drawer_var.get())
+        dialog.drawer_var.set(False)
+        dialog.save()
+        self.assertFalse(self.app.cfg["drawer"])
+        self.assertFalse(self.app.drawer.enabled)
+        self.assertFalse(ai_bar.load_config(self._cfg_path)["drawer"])
+
+    def test_menu_labels_follow_language(self):
+        self.app._show_model_menu(["llama3.2:3b"], 10, 20)
+        menu = [w for w in self.root.children if isinstance(w, fake_tk.Menu)][-1]
+        self.assertIn("⚙ 설정 열기…", menu.labels())
+        ai_bar.set_language("en")
+        self.app._retranslate()
+        self.app._show_model_menu(["llama3.2:3b"], 10, 20)
+        menu = [w for w in self.root.children if isinstance(w, fake_tk.Menu)][-1]
+        self.assertIn("⚙ Open settings…", menu.labels())
+
+
+class TestTooltips(NewGuiCase):
+    def test_icon_buttons_have_tooltips(self):
+        texts = [tip.text for tip in self.app._tooltips]
+        self.assertIn("닫기", texts)
+        self.assertIn("설정 열기", texts)
+        self.assertIn("서랍으로 접기", texts)
+        self.assertIn("현재 화면을 찍어 첨부", texts)
+
+    def test_tooltip_shows_and_hides(self):
+        tip = self.app._tooltips[0]
+        window = tip._show()
+        self.assertIsNotNone(window)
+        labels = [child for child in window.children if isinstance(child, fake_tk.Label)]
+        self.assertEqual(labels[0].cget("text"), "닫기")
+        tip._hide()
+        self.assertIsNone(tip.window)
+        ai_bar.set_language("en")
+        self.assertEqual(tip.text, "Close")
+
+    def test_tooltip_stays_inside_screen(self):
+        tip = self.app._tooltips[0]
+        tip._pointer = (5000, 5000)  # 화면 밖 좌표
+        x, y = tip._position()
+        self.assertLessEqual(x, 1920 - 200)
+        self.assertLessEqual(y, 1080 - 30)
+        tip._pointer = (100, 200)
+        x, y = tip._position()
+        self.assertGreaterEqual(x, 100)
+        self.assertGreaterEqual(y, 200)
+
+    def test_tab_tooltip_follows_language(self):
+        self.app._drawer_collapse()
+        self.assertEqual(self.app.tab_tip.text, "서랍에서 열기")
+        ai_bar.set_language("zh")
+        self.assertEqual(self.app.tab_tip.text, "从抽屉展开")
+
+    def test_hovering_edge_schedules_tooltip_without_error(self):
+        self.app.edge.event_generate("<Enter>", x=2, y=300)
+        self.app.edge.event_generate("<Leave>", x=2, y=300)
+        self.assertTrue(self.app.edge_btn is not None)
 
 
 if __name__ == "__main__":
