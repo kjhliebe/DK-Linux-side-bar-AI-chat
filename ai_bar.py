@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 APP_NAME = "ai-bar"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 
 # tkinter 는 GUI 실행 시점에만 로드한다(헤드리스 로직 테스트를 위해).
@@ -81,6 +81,9 @@ PROVIDER_LABELS = {
 DEFAULT_OPENAI_BASE = "https://api.openai.com/v1"
 DEFAULT_ANTHROPIC_BASE = "https://api.anthropic.com"
 
+# 설정 파일 판. 1.1.1 에서 borderless 기본값(True → False)을 바꾸며 올렸다.
+CONFIG_REV = 2
+
 DEFAULT_CONFIG = {
     "provider": "ollama",                                            # ollama | openai | anthropic
     "models": {"ollama": "", "openai": "gpt-4o-mini", "anthropic": "claude-3-5-haiku-latest"},
@@ -93,7 +96,10 @@ DEFAULT_CONFIG = {
     "gui_control": False,      # 🖥️ 화면 제어(GUI) — 스크린샷 + xdotool/wmctrl 안내
     "max_screenshots": 2,      # 한 번의 요청에서 자동 화면 캡처 최대 횟수
     "always_on_top": True,     # 항상 위
-    "borderless": True,        # 제목표시줄 없는 바 형태 (상단바를 끌어 이동)
+    # 제목표시줄 없는 바 형태. 기본은 False(일반 창) — overrideredirect(True) 창은
+    # 일부 X11/Wayland 환경에서 키보드 포커스를 못 받아 입력창에 글자(특히 한글 IME)가
+    # 안 들어간다. True 로 직접 켜도 클릭 시 포커스를 강제로 주도록 보강해 두었다.
+    "borderless": False,
     "width": 380,
     "max_auto_runs": 3,        # 한 번의 요청에서 최대 연속 자동 실행 횟수
     "history_limit": 8,        # 모델에 보내는 최근 메시지 수 (작을수록 빠름)
@@ -102,6 +108,7 @@ DEFAULT_CONFIG = {
     "timeout": 300,            # 응답 대기(초)
     "command_timeout": 120,    # 셸 명령 제한 시간(초)
     "max_attach_chars": 2000,  # 첨부 텍스트 파일에서 프롬프트로 넣을 최대 글자 수
+    "config_rev": CONFIG_REV,  # 설정 파일 판(마이그레이션 1회 표시)
 }
 
 MAX_OUTPUT_CHARS = 4000        # 화면에 보여줄 명령 출력 최대 길이
@@ -193,7 +200,33 @@ def load_config(path=None) -> dict:
                 cfg[key] = value
         if data.get("model") and not cfg["models"].get("ollama"):
             cfg["models"]["ollama"] = str(data["model"])  # 구버전 설정 마이그레이션
+        migrate_config(cfg, data)
     return normalize_config(cfg)
+
+
+def migrate_config(cfg: dict, raw: dict):
+    """옛 config.json 을 지금 기본값에 맞춘다(한 번만).
+
+    1.1.0 이하에는 `borderless` 를 화면에서 고르는 항목이 없었고, 저장할 때 기본값
+    True(제목표시줄 없는 바)가 그대로 파일에 남았다. 그 True 는 사용자가 고른 값이
+    아니라 옛 기본값이므로, 한 번만 일반 창(False)으로 옮겨 우분투 X11/Wayland 에서
+    키보드·한글 IME 입력이 되게 한다. config_rev 가 있는(=1.1.1 이후 저장된) 파일은
+    손대지 않으므로, 나중에 직접 `"borderless": true` 로 바꾼 설정은 그대로 유지된다.
+    """
+    if not isinstance(raw, dict):
+        return False
+    try:
+        rev = int(raw.get("config_rev") or 1)
+    except (TypeError, ValueError):
+        rev = 1
+    if rev >= CONFIG_REV:
+        return False
+    changed = False
+    if as_bool(raw.get("borderless"), False):
+        cfg["borderless"] = False
+        changed = True
+    cfg["config_rev"] = CONFIG_REV
+    return changed
 
 
 def normalize_config(cfg: dict) -> dict:
@@ -211,6 +244,8 @@ def normalize_config(cfg: dict) -> dict:
     cfg["anthropic_key"] = str(cfg.get("anthropic_key") or "").strip()
     cfg["models"] = {p: str(models.get(p) or DEFAULT_CONFIG["models"].get(p, "")) for p in PROVIDERS}
     cfg["gui_control"] = as_bool(cfg.get("gui_control"))
+    cfg["borderless"] = as_bool(cfg.get("borderless"), bool(DEFAULT_CONFIG["borderless"]))
+    cfg["always_on_top"] = as_bool(cfg.get("always_on_top"), bool(DEFAULT_CONFIG["always_on_top"]))
     try:
         cfg["max_screenshots"] = max(0, int(cfg.get("max_screenshots", 2)))
     except (TypeError, ValueError):
@@ -1430,6 +1465,11 @@ class AIBarApp:
         self.input.bind("<Return>", self._on_enter)
         self.input.bind("<Shift-Return>", lambda e: None)
         self.input.bind("<Control-Return>", lambda e: (self._on_send(), "break")[1])
+        # 포커스 보강: overrideredirect(True) 바 형태에서는 창 관리자가 키보드 포커스를
+        # 주지 않아 입력창에 글자가 안 들어간다(한글 IME 포함). 입력창이나 창 안을
+        # 누를 때마다 창과 입력창에 포커스를 강제로 준다.
+        self.input.bind("<Button-1>", self._on_input_click, add="+")
+        root.bind("<Button-1>", self._on_window_click, add="+")
 
         row = tk.Frame(composer, bg=PANEL)
         row.pack(side="top", fill="x", padx=6, pady=(0, 6))
@@ -1512,7 +1552,7 @@ class AIBarApp:
         except Exception:
             width = 380
         self.cfg["width"] = width
-        if self.cfg.get("borderless", True):
+        if as_bool(self.cfg.get("borderless"), False):
             try:
                 self.root.overrideredirect(True)
             except Exception:
@@ -1534,6 +1574,12 @@ class AIBarApp:
             self.input.focus_set()
         except Exception:
             pass
+        if as_bool(self.cfg.get("borderless"), False):
+            # 제목표시줄 없는 창은 WM 이 포커스를 주지 않으므로, 창이 뜬 뒤 한 번 더 준다.
+            try:
+                self.root.after(200, self._focus_input)
+            except Exception:
+                pass
 
     def _welcome(self):
         self._append("\n🤖 AI Bar\n", "note")
@@ -1570,6 +1616,32 @@ class AIBarApp:
             pass
         if not busy:
             self._set_status("대기")
+
+    # --- 키보드 포커스 보강 (제목표시줄 없는 창 대응) ---------------------
+    def _force_focus(self, widget=None):
+        """창에 키보드 포커스를 강제로 주고, 위젯이 있으면 그 위젯에 포커스를 둔다."""
+        try:
+            self.root.focus_force()
+        except Exception:
+            pass
+        if widget is not None:
+            try:
+                widget.focus_set()
+            except Exception:
+                pass
+
+    def _focus_input(self):
+        self._force_focus(self.input)
+
+    def _on_input_click(self, event=None):
+        """입력창 클릭 → 창·입력창 포커스를 확실히 준다(입력이 막히는 문제 대응)."""
+        self._force_focus(self.input)
+        return None
+
+    def _on_window_click(self, event=None):
+        """바 안 아무 곳이나 클릭 → 창 포커스를 잡고 입력창에 커서를 둔다(클릭 후 바로 타이핑)."""
+        self._force_focus(self.input)
+        return None
 
     def _update_model_labels(self):
         provider = self.cfg.get("provider") or "ollama"
@@ -2131,6 +2203,12 @@ class SettingsDialog:
             self.win.geometry(f"{width}x{height}+{x}+40")
         except Exception:
             pass
+        # 본 창이 제목표시줄 없는(overrideredirect) 모드여도 설정창을 누르면 바로 입력할 수 있게
+        # 포커스를 강제로 준다. (창 안 어느 위젯을 눌러도 Toplevel 바인딩이 함께 울린다.)
+        try:
+            self.win.bind("<Button-1>", self._on_dialog_click, add="+")
+        except Exception:
+            pass
 
         cfg = app.cfg
         self.provider_var = tk.StringVar(value=cfg.get("provider") or "ollama")
@@ -2225,8 +2303,17 @@ class SettingsDialog:
             self.refresh_models()
         elif provider == "anthropic" and self.anthropic_key_var.get().strip():
             self.refresh_models()
+        self._on_dialog_click()  # 열자마자 키보드 입력을 받을 수 있게 포커스를 준다
 
     # --- 공급자별 입력 틀 -------------------------------------------------
+    def _on_dialog_click(self, event=None):
+        """설정창 클릭(또는 열기) 시 키보드 포커스를 강제로 준다."""
+        try:
+            self.win.focus_force()
+        except Exception:
+            pass
+        return None
+
     def _build_ollama_frame(self):
         frame = tk.Frame(self.win, bg=BG)
         tk.Label(frame, text="Ollama 주소", bg=BG, fg=MUTED, font=self.app.font_tiny).pack(anchor="w")

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # ai-bar .deb 빌드 스크립트
-#   사용:  ./packaging/build_deb.sh          (VERSION=1.1.0)
-#          VERSION=1.1.1 ./packaging/build_deb.sh
+#   사용:  ./packaging/build_deb.sh          (VERSION=1.1.1)
+#          VERSION=1.1.2 ./packaging/build_deb.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 PKG="ai-bar"
-VERSION="${VERSION:-1.1.0}"
+VERSION="${VERSION:-1.1.1}"
 STAGE="$ROOT/build/deb"
 OUT="$ROOT/${PKG}_${VERSION}_all.deb"
 

@@ -59,6 +59,8 @@ class Widget:
         self._geometry = ""
         self._title = ""
         self._over = False
+        self.focus_calls = 0     # focus_set() 호출 횟수(테스트 확인용)
+        self.focus_forced = 0    # focus_force() 호출 횟수(테스트 확인용)
         if master is not None and hasattr(master, "children"):
             master.children.append(self)
 
@@ -168,6 +170,11 @@ class Widget:
         return self.packed
 
     def focus_set(self):
+        self.focus_calls += 1
+        return None
+
+    def focus_force(self):
+        self.focus_forced += 1
         return None
 
     def focus_get(self):

@@ -465,6 +465,57 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg["models"]["ollama"], "")
 
 
+class TestBorderlessConfig(unittest.TestCase):
+    """1.1.1 — 오른쪽 끝 바 배치는 유지하면서 기본은 일반 창(키보드·한글 IME 입력 정상)."""
+
+    def test_default_is_false(self):
+        self.assertIs(ai_bar.DEFAULT_CONFIG["borderless"], False)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = ai_bar.load_config(os.path.join(tmp, "none.json"))  # 설정 파일 없음 = 새 설치
+            self.assertIs(cfg["borderless"], False)
+            self.assertTrue(cfg["always_on_top"])
+            self.assertEqual(cfg["width"], 380)
+
+    def test_old_saved_true_is_migrated_once(self):
+        """1.1.0 은 기본값 true 를 파일에 남겼다(고르는 UI 가 없었음) → 일반 창으로 옮긴다."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.json")
+            Path(path).write_text(json.dumps({"width": 380, "borderless": True, "model": "qwen2.5-coder:1.5b"}),
+                                  encoding="utf-8")
+            cfg = ai_bar.load_config(path)
+            self.assertIs(cfg["borderless"], False)
+            self.assertEqual(cfg["config_rev"], ai_bar.CONFIG_REV)
+            self.assertIs(ai_bar.as_bool(ai_bar.load_config(path)["borderless"]), False)
+            # 저장하면 마이그레이션 결과가 파일에 남는다
+            self.assertTrue(ai_bar.save_config(cfg, path))
+            on_disk = json.loads(Path(path).read_text(encoding="utf-8"))
+            self.assertIs(on_disk["borderless"], False)
+            self.assertEqual(on_disk["config_rev"], ai_bar.CONFIG_REV)
+
+    def test_explicit_true_after_1_1_1_is_kept(self):
+        """1.1.1 이후 직접 켠 borderless:true 는 마이그레이션이 건드리지 않는다."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.json")
+            Path(path).write_text(json.dumps({"borderless": True, "config_rev": ai_bar.CONFIG_REV}),
+                                  encoding="utf-8")
+            self.assertIs(ai_bar.load_config(path)["borderless"], True)
+
+    def test_explicit_false_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.json")
+            Path(path).write_text(json.dumps({"borderless": False}), encoding="utf-8")
+            self.assertIs(ai_bar.load_config(path)["borderless"], False)
+
+    def test_string_values_coerced(self):
+        self.assertIs(ai_bar.normalize_config({"borderless": "true"})["borderless"], True)
+        self.assertIs(ai_bar.normalize_config({"borderless": "false"})["borderless"], False)
+        self.assertIs(ai_bar.normalize_config({"borderless": 0})["borderless"], False)
+        self.assertIs(ai_bar.normalize_config({})["borderless"], False)
+
+    def test_version_is_1_1_1(self):
+        self.assertEqual(ai_bar.APP_VERSION, "1.1.1")
+
+
 class TestConfigSecurity(unittest.TestCase):
     def test_permissions_0600(self):
         """API 키가 든 설정 파일은 0600, 폴더는 0700."""
@@ -1216,8 +1267,37 @@ class TestGuiSmoke(unittest.TestCase):
 
     def test_window_geometry_and_topmost(self):
         self.assertEqual(self.root._geometry, "380x1080+1540+0")
-        self.assertTrue(self.root._over)
+        self.assertFalse(self.root._over)  # 1.1.1: 기본은 일반 창
         self.assertTrue(self.cfg["always_on_top"])
+
+    def test_borderless_true_still_applies_overrideredirect_and_focus(self):
+        cfg = dict(ai_bar.DEFAULT_CONFIG)
+        cfg["models"] = dict(ai_bar.DEFAULT_CONFIG["models"])
+        cfg.update({"ollama_url": self.server.url, "models": {"ollama": "qwen2.5-coder:1.5b"},
+                    "borderless": True})
+        root = fake_tk.Tk()
+        app = ai_bar.AIBarApp(root, cfg)
+        self.assertTrue(root._over)
+        self.assertEqual(root._geometry, "380x1080+1540+0")
+        # 제목표시줄 없는 창은 뜬 뒤 입력창에 포커스를 한 번 더 준다
+        self.assertTrue(any(call[1] == app._focus_input for call in root._after))
+
+    def test_click_on_input_and_window_forces_focus(self):
+        self.assertFalse(any(call[1] == self.app._focus_input for call in self.root._after))
+        before_root = self.root.focus_forced
+        before_input = self.app.input.focus_calls
+        self.app.input.event_generate("<Button-1>", x=10, y=10)
+        self.assertGreater(self.root.focus_forced, before_root)
+        self.assertGreater(self.app.input.focus_calls, before_input)
+        # 창 안 다른 곳(투명 없는 바탕)을 눌러도 창 포커스와 입력창 커서를 준다
+        root_before = self.root.focus_forced
+        input_before = self.app.input.focus_calls
+        self.root.event_generate("<Button-1>", x=5, y=5)
+        self.assertGreater(self.root.focus_forced, root_before)
+        self.assertGreater(self.app.input.focus_calls, input_before)
+        # 클릭 포커스는 기본 동작을 막지 않는다(add="+" 로 함께 묶임)
+        self.assertIn("<Button-1>", self.app.input._binds)
+        self.assertIn("<Button-1>", self.root._binds)
 
     def test_model_labels(self):
         self.assertEqual(self.app.bottom_label.cget("text"), "🤖 ollama · qwen2.5-coder:1.5b")
@@ -1352,6 +1432,14 @@ class TestGuiSmoke(unittest.TestCase):
         dialog.save()
         self.assertEqual(self.app.cfg["provider"], "ollama")  # 저장되지 않음
         self.assertIn("API 키", dialog.status.cget("text"))
+
+    def test_settings_dialog_focus_on_open_and_click(self):
+        dialog = ai_bar.SettingsDialog(self.app)
+        self.assertGreaterEqual(dialog.win.focus_forced, 1)  # 열자마자 입력 가능
+        before = dialog.win.focus_forced
+        dialog.win.event_generate("<Button-1>", x=10, y=10)
+        self.assertGreater(dialog.win.focus_forced, before)
+        self.assertIn("<Button-1>", dialog.win._binds)
 
     def test_new_chat_clears(self):
         self.app._handle({"type": "user", "text": "지워질 것"})

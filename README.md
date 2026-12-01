@@ -27,7 +27,7 @@
 │ [입력창]                      │
 │ 📎 📷  대기            ■중지 전송⏎│
 ├──────────────────────────────┤
-│ 🤖 ollama · qwen2.5-coder:1.5b ▾  v1.1.0 │
+│ 🤖 ollama · qwen2.5-coder:1.5b ▾  v1.1.1 │
 └──────────────────────────────┘
 ```
 
@@ -38,7 +38,7 @@
 ### 방법 A — deb 패키지 (권장)
 
 ```bash
-sudo apt install ./ai-bar_1.1.0_all.deb
+sudo apt install ./ai-bar_1.1.1_all.deb
 ```
 
 `python3`, `python3-tk` 는 자동으로 함께 설치됩니다.
@@ -157,8 +157,13 @@ df -h
 - 키는 화면에 `•` 로 가려지고, ⚙ 의 “키 표시”를 눌러야 보입니다. 채팅창·로그에는 절대 출력하지 않습니다.
 - `AI_BAR_CONFIG=/tmp/test.json ai-bar` 처럼 설정 파일 위치를 바꿔 여러 프로필을 쓸 수 있습니다.
 
-자주 건드리는 값(직접 편집): `width`(폭, 기본 380), `borderless`(제목표시줄 없는 바 형태, 기본 true),
+자주 건드리는 값(직접 편집): `width`(폭, 기본 380), `borderless`(제목표시줄 없는 바 형태, 기본 false = 일반 창),
 `history_limit`(전송할 최근 메시지 수), `timeout`(응답 대기 초), `command_timeout`(명령 제한 시간 초).
+
+`borderless` 는 **1.1.1 부터 기본이 `false`(일반 창)** 입니다. 1.1.0 이하에서 저장된 설정 파일에 남아 있던
+`"borderless": true` 는 사용자가 고른 값이 아니라 옛 기본값이므로, 1.1.1 이 처음 실행될 때 한 번만
+`false` 로 옮깁니다(`"config_rev": 2` 를 파일에 기록). 그 뒤 다시 `"borderless": true` 로 바꾸면 그 설정은
+유지되며, 이때도 입력창·창 클릭 시 포커스를 강제로 주는 보강이 동작합니다.
 
 ---
 
@@ -169,7 +174,7 @@ df -h
 | 전송 | `Enter` (또는 `전송 ⏎` / `Ctrl+Enter`) |
 | 줄바꿈 | `Shift+Enter` |
 | 복사 | 채팅창 **우클릭 → 선택 복사 / 전체 복사** |
-| 창 이동 | 상단의 모델명 부분을 **끌어서** 이동 (제목표시줄 없음) |
+| 창 이동 | 상단의 모델명 부분을 **끌어서** 이동 (일반 창은 제목표시줄로도 이동, `borderless: true` 면 상단바로만) |
 | 닫기 | 상단 `✕` |
 | 새 대화 | 상단 `＋` (대화 기록·첨부 초기화) |
 | 모델/백엔드 교체 | 하단 `▾` → 공급자 또는 모델 선택 |
@@ -251,7 +256,8 @@ df -h
 | 📷·`[SCREENSHOT]` 이 “캡처 도구가 없습니다” | `sudo apt install scrot` (Wayland는 `grim`) |
 | 클릭·입력이 안 됨 | `sudo apt install xdotool wmctrl` (X11 세션인지 확인) |
 | 창이 화면에 안 보임 | 다른 모니터 설정이면 `ai-bar --width 380` 재실행, 상단을 끌어 이동 |
-| (Wayland·일부 WM) 창이 오른쪽 끝에 안 붙거나 맨 위에 안 뜸 | 설정 파일에서 `"borderless": false` 로 두면 제목표시줄 있는 일반 창으로 뜨고, 위치는 직접 끌어 맞추면 됩니다 |
+| 입력창에 글자가 안 써지거나 한글이 안 들어감 (1.1.0) | 1.1.1 로 업데이트하면 해결됩니다 — 기본이 일반 창으로 바뀌고, 설정 파일의 옛 `"borderless": true` 는 한 번만 자동으로 `false` 로 옮겨집니다 |
+| (Wayland·일부 WM) 바 형태를 쓰고 싶어 `"borderless": true` 로 둔 경우 | 클릭하면 포커스를 강제로 주지만, 입력이 계속 막히면 `false`(기본)로 되돌리세요. 위치는 직접 끌어 맞추면 됩니다 |
 | 한글이 네모로 보임 | `sudo apt install -y fonts-noto-cjk` |
 
 ---
@@ -260,7 +266,7 @@ df -h
 
 ```bash
 python3 -m py_compile ai_bar.py                 # 문법 검증
-python3 -m unittest discover -s tests -v        # 126개 테스트 (GUI 불필요)
+python3 -m unittest discover -s tests -v        # 135개 테스트 (GUI 불필요)
 ```
 
 - `tests/test_logic.py`: 명령 블록 파싱, `/api/tags`·`/v1/models` 파싱, 스트리밍, 자동 실행 한도(3회),
@@ -273,15 +279,26 @@ python3 -m unittest discover -s tests -v        # 126개 테스트 (GUI 불필�
 ### .deb 다시 만들기
 
 ```bash
-./packaging/build_deb.sh                 # ai-bar_1.1.0_all.deb 생성
-dpkg-deb --info    ai-bar_1.1.0_all.deb  # 메타데이터 확인 (Recommends: xdotool, scrot, wmctrl)
-dpkg-deb --contents ai-bar_1.1.0_all.deb # 포함 파일 확인
-VERSION=1.1.1 ./packaging/build_deb.sh   # 버전 올리기
+./packaging/build_deb.sh                 # ai-bar_1.1.1_all.deb 생성
+dpkg-deb --info    ai-bar_1.1.1_all.deb  # 메타데이터 확인 (Recommends: xdotool, scrot, wmctrl)
+dpkg-deb --contents ai-bar_1.1.1_all.deb # 포함 파일 확인
+VERSION=1.1.2 ./packaging/build_deb.sh   # 버전 올리기
 ```
 
 ---
 
 ## 11. 변경 이력
+
+### 1.1.1 — 입력 포커스 수정 (우분투에서 글자가 안 써지던 문제)
+
+- **기본을 일반 창으로**: `borderless` 기본값 `true` → `false`. `overrideredirect(True)` 창은 일부 X11/Wayland 환경에서
+  창 관리자가 키보드 포커스를 주지 않아 입력창에 글자(특히 한글 IME)가 들어가지 않았습니다. 오른쪽 끝 배치
+  (`380x{화면높이}+{화면폭-380}+0`)와 **항상 위**는 그대로입니다.
+- **클릭 포커스 보강**: `"borderless": true` 를 직접 켠 경우에도 입력창·창·설정창을 클릭하면 `focus_force()` +
+  `focus_set()` 으로 포커스를 강제로 주고, 창이 뜬 뒤 입력창에 한 번 더 포커스를 줍니다.
+- **설정 마이그레이션**: 1.1.0 이하가 저장한 `"borderless": true`(옛 기본값)는 1.1.1 첫 실행 때 한 번만 `false` 로
+  옮기고 `"config_rev": 2` 를 기록합니다. 이후 직접 켠 값은 유지됩니다.
+- 테스트 9개 추가(총 **135개**): borderless 기본값·마이그레이션·문자열 처리, 클릭 포커스, 설정창 포커스.
 
 ### 1.1.0 — 화면 제어(GUI) 통합
 
