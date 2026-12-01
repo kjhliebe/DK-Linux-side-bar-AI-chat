@@ -36,6 +36,7 @@ import math
 import os
 import queue
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -44,11 +45,12 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
 APP_NAME = "ai-bar"
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 
 # tkinter 는 GUI 실행 시점에만 로드한다(헤드리스 로직 테스트를 위해).
@@ -211,6 +213,37 @@ TEXT = {
         "ja": "設定画面を開けません: {error}", "zh": "无法打开设置：{error}",
     },
     "note.models_loading": {"ko": "모델 목록을 불러오는 중…", "en": "Loading model list…", "ja": "モデル一覧を読み込み中…", "zh": "正在加载模型列表…"},
+    "note.sudo_prompt": {
+        "ko": "🔑 sudo 암호가 필요해 입력 창을 띄웠습니다. 암호는 이 컴퓨터 안에서만, 파일로 남기지 않고 씁니다.",
+        "en": "🔑 sudo needs your password — a small input window is open. The password stays on this computer and is never written to a file.",
+        "ja": "🔑 sudo のパスワードが必要なので入力画面を開きました。パスワードはこの PC 内だけで使い、ファイルには残しません。",
+        "zh": "🔑 sudo 需要密码，已打开输入窗口。密码只在本机使用，不会写入文件。",
+    },
+    "note.sudo_cancelled": {
+        "ko": "🔑 sudo 암호를 입력하지 않았습니다. 관리자 권한이 필요한 명령은 실패할 수 있습니다.",
+        "en": "🔑 No sudo password entered. Commands that need root will fail.",
+        "ja": "🔑 sudo のパスワードが入力されませんでした。管理者権限が必要なコマンドは失敗します。",
+        "zh": "🔑 未输入 sudo 密码。需要管理员权限的命令会失败。",
+    },
+    "note.sudo_window_failed": {
+        "ko": "sudo 암호 창을 열 수 없습니다: {error}", "en": "Could not open the sudo password window: {error}",
+        "ja": "sudo パスワード画面を開けません: {error}", "zh": "无法打开 sudo 密码窗口：{error}",
+    },
+    "sudo.title": {"ko": "관리자(sudo) 암호", "en": "Administrator (sudo) password", "ja": "管理者(sudo)パスワード", "zh": "管理员 (sudo) 密码"},
+    "sudo.prompt": {
+        "ko": "이 명령에 관리자 암호가 필요합니다:\n{command}",
+        "en": "This command needs your administrator password:\n{command}",
+        "ja": "このコマンドには管理者パスワードが必要です:\n{command}",
+        "zh": "此命令需要管理员密码：\n{command}",
+    },
+    "sudo.hint": {
+        "ko": "암호는 이 창에서만 쓰고 파일로 저장하지 않습니다 (sudo 가 잠시 기억합니다).",
+        "en": "Used only in this window and never written to a file (sudo remembers it for a few minutes).",
+        "ja": "パスワードはこの画面だけで使い、ファイルには保存しません(sudo がしばらく記憶します)。",
+        "zh": "密码仅在此窗口使用，不会写入文件 (sudo 会短时记住)。",
+    },
+    "sudo.ok": {"ko": "확인", "en": "OK", "ja": "OK", "zh": "确定"},
+    "sudo.cancel": {"ko": "취소", "en": "Cancel", "ja": "キャンセル", "zh": "取消"},
     "note.no_ollama_models": {
         "ko": "설치된 Ollama 모델이 없습니다. (인터넷 테더링 후 `ollama pull qwen2.5-coder:1.5b`)",
         "en": "No Ollama models installed. (With internet: `ollama pull qwen2.5-coder:1.5b`)",
@@ -284,6 +317,7 @@ TEXT = {
     "tip.collapse_drawer": {"ko": "서랍으로 접기", "en": "Hide into the drawer", "ja": "ドロワーに格納", "zh": "收起到抽屉"},
     "tip.expand_drawer": {"ko": "서랍에서 열기", "en": "Open from the drawer", "ja": "ドロワーから開く", "zh": "从抽屉展开"},
     "tip.close": {"ko": "닫기", "en": "Close", "ja": "閉じる", "zh": "关闭"},
+    "tip.new_chat": {"ko": "새 대화 (기록 지우기)", "en": "New chat (clear history)", "ja": "新しい会話 (履歴を消す)", "zh": "新对话 (清空记录)"},
     "tip.settings": {"ko": "설정 열기", "en": "Open settings", "ja": "設定を開く", "zh": "打开设置"},
     "tip.gui": {
         "ko": "화면 제어 — 스크린샷 · 클릭·입력", "en": "Screen control — screenshot, click and type",
@@ -367,10 +401,10 @@ TEXT = {
     "settings.always_on_top": {"ko": "항상 위", "en": "Always on top", "ja": "常に手前", "zh": "始终置顶"},
     "settings.max_runs": {"ko": "연속 실행", "en": "Auto-runs", "ja": "連続実行", "zh": "连续执行"},
     "settings.gui_hint": {
-        "ko": "캡처: {tools} · xdotool {xdotool} · wmctrl {wmctrl}\n없으면: sudo apt install xdotool scrot wmctrl",
-        "en": "Capture: {tools} · xdotool {xdotool} · wmctrl {wmctrl}\nIf missing: sudo apt install xdotool scrot wmctrl",
-        "ja": "キャプチャ: {tools} · xdotool {xdotool} · wmctrl {wmctrl}\n無い場合: sudo apt install xdotool scrot wmctrl",
-        "zh": "截图：{tools} · xdotool {xdotool} · wmctrl {wmctrl}\n若缺少：sudo apt install xdotool scrot wmctrl",
+        "ko": "캡처: {tools} · xdotool {xdotool} · wmctrl {wmctrl}\n없으면: sudo apt install xdotool scrot wmctrl (deb 설치 시 자동)",
+        "en": "Capture: {tools} · xdotool {xdotool} · wmctrl {wmctrl}\nIf missing: sudo apt install xdotool scrot wmctrl (automatic with the deb)",
+        "ja": "キャプチャ: {tools} · xdotool {xdotool} · wmctrl {wmctrl}\n無い場合: sudo apt install xdotool scrot wmctrl (deb で自動)",
+        "zh": "截图：{tools} · xdotool {xdotool} · wmctrl {wmctrl}\n若缺少：sudo apt install xdotool scrot wmctrl (安装 deb 时自动)",
     },
     "settings.none": {"ko": "없음", "en": "none", "ja": "なし", "zh": "无"},
     "settings.models_found": {
@@ -494,10 +528,10 @@ TEXT = {
         "zh": "没有截图工具。请执行 `sudo apt install scrot`(或 gnome-screenshot / imagemagick)后重试。",
     },
     "tool.no_gui_tools": {
-        "ko": "마우스·키보드 제어 도구가 없습니다. `sudo apt install xdotool wmctrl`",
-        "en": "No mouse/keyboard control tools. `sudo apt install xdotool wmctrl`",
-        "ja": "マウス・キーボード制御ツールがありません。`sudo apt install xdotool wmctrl`",
-        "zh": "没有鼠标/键盘控制工具。`sudo apt install xdotool wmctrl`",
+        "ko": "마우스·키보드 제어 도구가 없습니다. `sudo apt install xdotool wmctrl` (deb 설치 시 자동으로 들어옵니다)",
+        "en": "No mouse/keyboard control tools. `sudo apt install xdotool wmctrl` (installed automatically with the deb)",
+        "ja": "マウス・キーボード制御ツールがありません。`sudo apt install xdotool wmctrl` (deb で自動的に入ります)",
+        "zh": "没有鼠标/键盘控制工具。`sudo apt install xdotool wmctrl` (安装 deb 时自动安装)",
     },
     "tool.capture_failed": {"ko": "사용할 수 있는 화면 캡처 도구가 없습니다.", "en": "No usable screen capture tool.", "ja": "使用できる画面キャプチャツールがありません。", "zh": "没有可用的截图工具。"},
     "tool.capture_timeout": {"ko": "화면 캡처 시간 초과({seconds}초)", "en": "Screen capture timed out ({seconds}s)", "ja": "画面キャプチャがタイムアウト({seconds}秒)", "zh": "截图超时({seconds} 秒)"},
@@ -1829,19 +1863,142 @@ class CommandResult:
         return truncate_output(f"[명령] {command}\n{self.display(max_chars)}", max_chars)
 
 
+# ---------------------------------------------------------------------------
+# sudo 암호 (GUI 에는 터미널이 없다 — 1.2.2)
+# ---------------------------------------------------------------------------
+# 명령의 시작이나 구분자(;, &&, |, 괄호) 뒤에 오는 sudo 만 본다.
+# `echo "sudo ..."` 처럼 인용부호 안에 든 말에는 암호 창을 띄우지 않는다.
+_SUDO_RE = re.compile(r"(?:^|[;&|(`\n])\s*sudo(?:\s|$)", re.MULTILINE)
+ASKPASS_DIR_PREFIX = "ai-bar-askpass-"
+SUDO_PASSWORD_TTL = 300.0     # 같은 암호를 다시 묻지 않는 시간(초, 메모리에만)
+SUDO_PROMPT_TIMEOUT = 180.0   # 암호 창을 기다리는 최대 시간(초)
+
+
+def uses_sudo(command: str) -> bool:
+    """명령이 sudo 로 시작하거나 &&·;·| 뒤에서 sudo 를 부르는지."""
+    return bool(command and _SUDO_RE.search(command))
+
+
+def looks_like_sudo_password_error(stderr: str) -> bool:
+    """sudo 가 터미널·askpass 없이 암호를 못 읽어 실패했는지(한국어·영어 메시지)."""
+    text = (stderr or "").lower()
+    if "sudo" not in text:
+        return False
+    markers = (
+        "a terminal is required", "no askpass program", "a password is required",
+        "암호를", "터미널이 필요", "askpass",
+    )
+    return any(marker in text for marker in markers)
+
+
+def write_askpass_helper(password: str) -> str:
+    """sudo 가 암호를 받아 갈 임시 도우미 스크립트를 만든다(0700, 실행 직후 삭제).
+
+    sudo 는 환경 변수를 지우고 자식만 띄우므로, 암호는 스크립트 안에 넣는다 대신
+    폴더와 파일을 모두 소유자만 읽을 수 있게 만들고 ShellRunner 가 finally 에서 지운다.
+    """
+    folder = tempfile.mkdtemp(prefix=ASKPASS_DIR_PREFIX)
+    path = os.path.join(folder, "askpass.sh")
+    script = "#!/bin/sh\nprintf '%s\\n' " + shlex.quote(password or "") + "\n"
+    try:
+        os.chmod(folder, 0o700)
+    except Exception:
+        pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(script)
+    try:
+        os.chmod(path, 0o700)
+    except Exception:
+        pass
+    return path
+
+
+def remove_askpass_helper(path) -> None:
+    """도우미 스크립트와 그 폴더를 지운다(남기지 않는다)."""
+    if not path:
+        return
+    try:
+        os.remove(path)
+    except Exception:
+        pass
+    try:
+        os.rmdir(os.path.dirname(path))
+    except Exception:
+        pass
+
+
 class ShellRunner:
-    def __init__(self, timeout: float = 120.0, cwd: str = None):
+    """셸 명령을 실행한다(터미널 없이, stdin 은 DEVNULL).
+
+    1.2.2 — sudo: GUI 앱에는 터미널이 없어 `sudo` 가 암호를 못 읽고
+    "sudo: 암호를 읽으려면 터미널이 필요합니다" 로 실패했다. askpass(암호를 물어보는
+    함수)를 넘겨 주면, sudo 명령이 암호를 기다릴 때 그 함수로 암호를 받아
+    `SUDO_ASKPASS` 도우미로 넘긴다. 도우미 스크립트는 실행 직후 지우고,
+    암호는 메모리에만 둔다(설정 파일에 저장하지 않는다).
+    """
+
+    def __init__(self, timeout: float = 120.0, cwd: str = None, askpass=None, which=None):
         self.timeout = float(timeout)
         self.cwd = cwd
+        self.askpass = askpass      # (command) -> 암호 문자열 | None. 없으면 예전처럼 실행만
+        self._which = which         # 테스트 주입용: 이름 -> 경로(없으면 shutil.which)
 
+    # --- sudo 암호 -------------------------------------------------------
+    def _has(self, name: str) -> bool:
+        finder = self._which or shutil.which
+        try:
+            return bool(finder(name))
+        except Exception:
+            return False
+
+    def sudo_needs_password(self) -> bool:
+        """`sudo -n true` 가 실패하면 암호가 필요하다고 본다(터미널 없이 확인)."""
+        if not self._has("sudo"):
+            return False
+        try:
+            proc = subprocess.run(["sudo", "-n", "true"], stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=5)
+            return int(proc.returncode) != 0
+        except Exception:
+            return False
+
+    def _ask_password(self, command: str):
+        if self.askpass is None:
+            return None
+        try:
+            value = self.askpass(command)
+        except Exception:
+            return None
+        value = str(value or "")
+        return value or None
+
+    # --- 실행 ------------------------------------------------------------
     def run(self, command: str, timeout: float = None) -> CommandResult:
         command = (command or "").strip()
         if not command:
             return CommandResult(2, "", tr("error.empty_command"), False, 0.0)
+        password = None
+        wants_sudo = self.askpass is not None and uses_sudo(command)
+        if wants_sudo and self.sudo_needs_password():
+            password = self._ask_password(command)
+        result = self._execute(command, timeout, password=password)
+        if wants_sudo and password is None and looks_like_sudo_password_error(result.stderr):
+            # 예상과 달리 암호를 못 받았다는 오류가 나오면 한 번 더 기회를 준다
+            password = self._ask_password(command)
+            if password:
+                result = self._execute(command, timeout, password=password)
+        return result
+
+    def _execute(self, command: str, timeout: float = None, password: str = None) -> CommandResult:
         env = dict(os.environ)
         env.setdefault("PAGER", "cat")
         env.setdefault("GIT_PAGER", "cat")
         env["TERM"] = env.get("TERM") or "dumb"
+        helper = None
+        if password:
+            helper = write_askpass_helper(password)
+            env["SUDO_ASKPASS"] = helper
         started = time.monotonic()
         try:
             proc = subprocess.run(
@@ -1875,6 +2032,8 @@ class ShellRunner:
             )
         except Exception as exc:
             return CommandResult(-1, "", f"{type(exc).__name__}: {exc}", False, time.monotonic() - started)
+        finally:
+            remove_askpass_helper(helper)
 
 
 def _as_text(value) -> str:
@@ -1883,6 +2042,14 @@ def _as_text(value) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", "replace")
     return str(value)
+
+
+def _short_text(text, limit: int = 80) -> str:
+    """한 줄 미리보기용 짧은 문자열(줄바꿈은 공백으로)."""
+    value = " ".join(str(text or "").split())
+    if len(value) <= limit:
+        return value
+    return value[: max(0, limit - 1)] + "…"
 
 
 # ---------------------------------------------------------------------------
@@ -2270,22 +2437,51 @@ class _Tooltip:
     """아이콘만 있는 버튼 위에 마우스를 올리면 뜨는 아주 작은 안내말(현재 언어).
 
     글자는 보여 줄 때마다 tr() 로 읽어 오므로 언어를 바꿔도 따로 손볼 것이 없다.
+
+    1.2.2 — 툴팁이 사라지지 않던 문제: 살아 있는 툴팁을 전역(_active)으로 추적하고,
+    새 툴팁을 띄울 때 · 포커스를 잃을 때 · 창이 접힐 때 · 버튼을 누를 때
+    hide_all() 로 모든 툴팁 창을 바로 지운다. 예약(after)도 함께 취소해
+    마우스가 떠난 뒤에 늦게 뜨는 일이 없다.
     """
+
+    _active: "weakref.WeakSet" = weakref.WeakSet()
 
     def __init__(self, widget, key: str, font=None, delay: int = 700):
         self.widget = widget
         self.key = key
         self.font = font
-        self.delay = delay
+        self.delay = int(delay)
         self.window = None
         self._pointer = None
-        try:
-            widget.bind("<Enter>", self._schedule, add="+")
-            widget.bind("<Leave>", self._hide, add="+")
-            widget.bind("<ButtonPress>", self._hide, add="+")
-        except Exception:
-            pass
+        self._after_id = None
+        self._active.add(self)
+        # <Leave>·<ButtonPress>·<Unmap>·<Destroy> 어느 경우에도 스스로 지운다.
+        for sequence, handler in (("<Enter>", self._schedule), ("<Leave>", self.hide),
+                                  ("<ButtonPress>", self.hide), ("<Unmap>", self.hide),
+                                  ("<Destroy>", self.hide)):
+            try:
+                widget.bind(sequence, handler, add="+")
+            except Exception:
+                pass
 
+    # --- 전역 추적 --------------------------------------------------------
+    @classmethod
+    def active_count(cls) -> int:
+        return len(cls._active)
+
+    @classmethod
+    def show_count(cls) -> int:
+        return sum(1 for tip in list(cls._active) if tip.window is not None)
+
+    @classmethod
+    def hide_all(cls, except_=None) -> None:
+        """떠 있거나 예약된 모든 툴팁을 지운다(창 접기·포커스 이동·새 툴팁 표시 때)."""
+        for tip in list(cls._active):
+            if tip is except_:
+                continue
+            tip.hide()
+
+    # --- 내부 ------------------------------------------------------------
     @property
     def text(self) -> str:
         return tr(self.key)
@@ -2293,10 +2489,49 @@ class _Tooltip:
     def _schedule(self, event=None):
         if event is not None and getattr(event, "x_root", None) is not None:
             self._pointer = (int(event.x_root), int(event.y_root))
+        self._cancel_pending()
         try:
-            self.widget.after(self.delay, self._show)
+            self._after_id = self.widget.after(self.delay, self._show)
+        except Exception:
+            self._after_id = None
+        return None
+
+    def _cancel_pending(self):
+        """예약된 툴팁 표시를 취소한다(뒤늦게 뜨는 현상 방지)."""
+        if self._after_id is None:
+            return
+        try:
+            self.widget.after_cancel(self._after_id)
         except Exception:
             pass
+        self._after_id = None
+
+    def _alive(self) -> bool:
+        """위젯이 아직 살아 있고 화면에 보이는지 — 접힌(withdraw) 창 위에는 띄우지 않는다."""
+        node = self.widget
+        for _ in range(8):          # 위젯 → 창 → 루트까지(접힌 창 안의 위젯은 표시되지 않는다)
+            if node is None:
+                break
+            for name in ("winfo_exists", "winfo_viewable"):
+                probe = getattr(node, name, None)
+                if not callable(probe):
+                    continue
+                try:
+                    if not probe():
+                        return False
+                except Exception:
+                    return False
+            if self._is_toplevel(node):
+                break               # 창(Toplevel)은 부모 창과 별개로 보인다(서랍 탭처럼)
+            node = getattr(node, "master", None)
+        return True
+
+    @staticmethod
+    def _is_toplevel(widget) -> bool:
+        try:
+            return isinstance(widget, (tk.Toplevel, tk.Tk))
+        except Exception:
+            return False
 
     def _position(self):
         """포인터 근처에 띄운다(전체 높이 핸들처럼 아래로 넘치는 경우 대비 + 화면 밖으로 안 나가게)."""
@@ -2318,7 +2553,11 @@ class _Tooltip:
         return x, y
 
     def _show(self, event=None):
-        self._hide()
+        self._after_id = None
+        type(self).hide_all(except_=self)  # 다른 툴팁은 같이 남기지 않는다
+        self.hide()                        # 내 예약·이전 창도 먼저 정리
+        if not self._alive():
+            return None
         try:
             x, y = self._position()
             win = tk.Toplevel(self.widget)
@@ -2329,20 +2568,178 @@ class _Tooltip:
             except Exception:
                 pass
             win.geometry(f"+{x}+{y}")
-            tk.Label(win, text=self.text, bg=PANEL_DARK, fg=FG, font=self.font,
-                     bd=0, padx=6, pady=3).pack()
+            label = tk.Label(win, text=self.text, bg=PANEL_DARK, fg=FG, font=self.font,
+                             bd=0, padx=6, pady=3)
+            label.pack()
+            for sequence in ("<ButtonPress>", "<Enter>"):
+                try:
+                    win.bind(sequence, self.hide, add="+")
+                except Exception:
+                    pass
             self.window = win
         except Exception:
             self.window = None
         return self.window
 
-    def _hide(self, event=None):
+    def hide(self, event=None):
+        """예약을 취소하고 툴팁 창을 지운다."""
+        self._cancel_pending()
         if self.window is not None:
             try:
                 self.window.destroy()
             except Exception:
                 pass
             self.window = None
+        return None
+
+    # 예전 이름(테스트·기존 코드 호환)
+    _hide = hide
+
+
+_COMMAND_BLOCK_CLASS = None
+
+
+def command_block_class():
+    """CommandBlock 클래스를 처음 쓸 때 만든다.
+
+    tkinter 는 GUI 실행 시점에만 로드되므로(main() 이 ai_bar.tk 를 채운다) 모듈을
+    읽는 순간에는 tk 가 None 이다 — 클래스 상속은 실제로 필요할 때 한다.
+    """
+    global _COMMAND_BLOCK_CLASS
+    if _COMMAND_BLOCK_CLASS is not None:
+        return _COMMAND_BLOCK_CLASS
+    if tk is None:
+        raise AttributeError("CommandBlock 은 tkinter 가 로드된 뒤에 만들 수 있습니다")
+
+    class CommandBlock(tk.Text):
+        """읽기 전용 명령어 블록 — 드래그 선택과 Ctrl+C 복사가 된다.
+
+        1.2.2 이전에는 명령어(`$ xdotool ...`)를 채팅창의 색 태그나 tk.Label 로 그려서,
+        회색 본문은 선택되는데 노란 명령어는 드래그 선택·복사가 안 됐다(클릭이 입력창으로
+        포커스를 넘기고, 비활성 Text 는 클릭으로 포커스를 받지 못했기 때문).
+        이제 명령어마다 "disabled" 상태의 Text 위젯을 넣고 클릭할 때 그 위젯에 포커스를
+        주므로, 본문과 똑같이 선택해 Ctrl+C(또는 우클릭 → 선택 복사)할 수 있다.
+        """
+
+        MAX_LINES = 14
+        is_command_block = True   # _on_window_click 이 isinstance 없이 알아보는 표시
+
+        def __init__(self, master, command: str, font=None, width_chars: int = 46, **kw):
+            self.command = command or ""
+            self._text = "$ " + self.command
+            self._width_chars = max(12, int(width_chars or 46))
+            options = dict(
+                height=self.estimate_lines(self._text, self._width_chars),
+                width=self._width_chars,
+                bg=CMD_BG, fg=CMD_FG, bd=0, highlightthickness=1,
+                highlightbackground="#3a3f47", highlightcolor=ACCENT,
+                wrap="char", padx=6, pady=3, font=font or ("TkFixedFont", 9),
+                cursor="xterm", takefocus=1, exportselection=True,
+            )
+            options.update(kw)
+            super().__init__(master, **options)
+            self._lines = int(options.get("height") or 1)
+            self.insert("1.0", self._text)
+            self.configure(state="disabled")
+            self.bind("<Button-1>", self._focus_self, add="+")
+            self.bind("<Control-c>", self._copy_event, add="+")
+            self.bind("<Control-C>", self._copy_event, add="+")
+            self.bind("<Button-3>", self._popup, add="+")
+            self.bind("<Configure>", self._fit_height, add="+")
+
+        # --- 내용/높이 --------------------------------------------------------
+        @classmethod
+        def estimate_lines(cls, text: str, width_chars: int) -> int:
+            """줄바꿈을 고려한 대략의 표시 줄 수(실제 Tk 에서는 <Configure> 때 다시 맞춘다)."""
+            width = max(8, int(width_chars or 46))
+            lines = 0
+            for part in (text or "").split("\n"):
+                lines += max(1, math.ceil(len(part) / width))
+            return max(1, min(int(lines), cls.MAX_LINES))
+
+        def _fit_height(self, event=None):
+            """위젯 폭에 맞춰 실제 줄 수로 높이를 다시 잡는다(넘치면 스크롤)."""
+            try:
+                counted = self.count("1.0", "end-1c", "displaylines")
+                lines = int(counted[0] if isinstance(counted, (tuple, list)) else counted)
+            except Exception:
+                return None
+            lines = max(1, min(lines, self.MAX_LINES))
+            if lines == self._lines:
+                return None
+            self._lines = lines
+            try:
+                self.configure(height=lines)
+            except Exception:
+                pass
+            return None
+
+        # --- 선택/복사 --------------------------------------------------------
+        def text_content(self) -> str:
+            """보이는 글자(테스트·복사용)."""
+            try:
+                return self.get("1.0", "end-1c")
+            except Exception:
+                return self._text
+
+        def _focus_self(self, event=None):
+            """클릭하면 이 블록이 포커스를 가져간다 → 드래그 선택 뒤 Ctrl+C 가 동작한다."""
+            try:
+                self.focus_force()
+            except Exception:
+                try:
+                    self.focus_set()
+                except Exception:
+                    pass
+            return None
+
+        def copy_selection(self) -> str:
+            try:
+                text = self.get("sel.first", "sel.last")
+            except Exception:
+                text = ""
+            if text:
+                self._to_clipboard(text)
+            return text
+
+        def copy_all(self) -> str:
+            text = self.text_content()
+            if text:
+                self._to_clipboard(text)
+            return text
+
+        def _to_clipboard(self, text: str):
+            try:
+                self.clipboard_clear()
+                self.clipboard_append(text)
+            except Exception:
+                pass
+
+        def _copy_event(self, event=None):
+            self.copy_selection()
+            return "break"
+
+        def _popup(self, event):
+            """우클릭 메뉴 — 선택 복사 / 전체 복사."""
+            try:
+                menu = tk.Menu(self, tearoff=0, bg=PANEL, fg=FG,
+                               activebackground=ACCENT, activeforeground="white")
+                menu.add_command(label=tr("menu.copy_selection"), command=self.copy_selection)
+                menu.add_command(label=tr("menu.copy_all"), command=self.copy_all)
+                menu.tk_popup(getattr(event, "x_root", 0), getattr(event, "y_root", 0))
+            except Exception:
+                pass
+            return None
+
+    _COMMAND_BLOCK_CLASS = CommandBlock
+    return _COMMAND_BLOCK_CLASS
+
+
+def __getattr__(name):
+    """`ai_bar.CommandBlock` 로도 꺼낼 수 있게(테스트·기존 코드 호환)."""
+    if name == "CommandBlock":
+        return command_block_class()
+    raise AttributeError(name)
 
 
 class AIBarApp:
@@ -2353,7 +2750,8 @@ class AIBarApp:
         self.cfg = normalize_config(self.cfg)
         set_language(self.cfg.get("language"))
         self.backend = make_backend(self.cfg)
-        self.runner = ShellRunner(timeout=float(self.cfg.get("command_timeout", 120)))
+        self.runner = ShellRunner(timeout=float(self.cfg.get("command_timeout", 120)),
+                                  askpass=self._ask_sudo_password)
         self.capture = ScreenCapture()
         self.screen_size = None
         self.session = Session(
@@ -2380,11 +2778,21 @@ class AIBarApp:
         self.model_cache: list[str] = []
         self._ai_open = False
         self._drag = None
+        # 명령어 블록(선택·복사 가능한 Text) — 새 대화에서 함께 지운다
+        self._command_blocks: list[CommandBlock] = []
+        # sudo 암호: 메모리에만, 5분까지 재사용(파일로 저장하지 않는다)
+        self._sudo_password = None
+        self._sudo_password_time = 0.0
+        self._sudo_wait = None
+        self._sudo_dialog = None
+        self._sudo_cancel = None
+        self._sudo_entry_var = None
         # 🧷 서랍 상태 / 반투명(-alpha) 지원 여부는 실제 창에서 한 번만 시험한다
         self._alpha_supported = None
         self.tab_window = None
         self.tab_label = None
         self.tab_tip = None
+        self.tab_tips = []
         self.edge = None
         self.edge_btn = None
         self.collapse_btn = None
@@ -2627,8 +3035,18 @@ class AIBarApp:
             _Tooltip(self.edge, "tip.collapse_drawer", self.font_tiny),
             _Tooltip(self.collapse_btn, "tip.collapse_drawer", self.font_tiny),
         ]
+        # 툴팁이 창에 남지 않게: 포커스를 잃거나 · 창이 접히거나 · 아무 곳이나 누르면 모두 지운다
+        self._bind_tooltip_dismiss()
 
         self._render_chips()
+
+    def _bind_tooltip_dismiss(self):
+        """툴팁이 바탕화면에 남는 현상(1.2.2 이전) 방지 — 전역 이벤트에서 한 번에 지운다."""
+        for sequence in ("<FocusOut>", "<Unmap>", "<Destroy>", "<ButtonPress>"):
+            try:
+                self.root.bind(sequence, lambda event: _Tooltip.hide_all(), add="+")
+            except Exception:
+                pass
 
     def _place(self):
         try:
@@ -2779,6 +3197,7 @@ class AIBarApp:
         return None
 
     def _drawer_collapse(self):
+        _Tooltip.hide_all()  # 접히는 순간 뜬 툴팁을 남기지 않는다
         return self.drawer.collapse()
 
     def _drawer_expand(self):
@@ -2786,6 +3205,8 @@ class AIBarApp:
 
     # DrawerController view 인터페이스
     def drawer_hide_panel(self):
+        # 창을 접기 전에 툴팁을 모두 지운다(바탕화면에 남지 않게)
+        _Tooltip.hide_all()
         try:
             self.root.withdraw()
         except Exception:
@@ -2844,12 +3265,16 @@ class AIBarApp:
                         pass
                 self.tab_window = win
                 self.tab_label = label
-                _Tooltip(label, "tip.expand_drawer", self.font_tiny)
+                # 두 툴팁(탭 라벨·탭 창)은 반드시 보관한다 — 사라지면 hide_all 로 지울 수 없다
+                self.tab_tips = [_Tooltip(label, "tip.expand_drawer", self.font_tiny)]
                 self.tab_tip = _Tooltip(win, "tip.expand_drawer", self.font_tiny)
+                self.tab_tips.append(self.tab_tip)
             except Exception:
                 self.tab_window = None
                 self.tab_label = None
                 return
+        # 탭을 띄우기 전에 남아 있던 툴팁을 지우고, 탭 포커스로 인한 잔상도 없앤다
+        _Tooltip.hide_all()
         try:
             sw = self.root.winfo_screenwidth()
             sh = self.root.winfo_screenheight()
@@ -2966,7 +3391,24 @@ class AIBarApp:
         return None
 
     def _on_window_click(self, event=None):
-        """바 안 아무 곳이나 클릭 → 창 포커스를 잡고 입력창에 커서를 둔다(클릭 후 바로 타이핑)."""
+        """바 안 아무 곳이나 클릭 → 창 포커스를 잡고 입력창에 커서를 둔다(클릭 후 바로 타이핑).
+
+        명령어 블록·채팅 본문을 누를 때는 입력창으로 포커스를 옮기지 않는다
+        (옮기면 드래그 선택 뒤 Ctrl+C 가 엉뚱한 곳으로 가서 복사가 안 된다).
+        """
+        widget = getattr(event, "widget", None)
+        if getattr(widget, "is_command_block", False):
+            return None  # 블록이 자체 클릭 처리에서 자신에게 포커스를 준다
+        if widget is getattr(self, "chat", None):
+            try:
+                self.root.focus_force()
+            except Exception:
+                pass
+            try:
+                self.chat.focus_force()
+            except Exception:
+                pass
+            return None
         self._force_focus(self.input)
         return None
 
@@ -3030,7 +3472,146 @@ class AIBarApp:
         except Exception:
             pass
 
+    # --- sudo 암호 (작업 스레드 ↔ 메인 스레드) ---------------------------
+    def _ask_sudo_password(self, command: str = ""):
+        """sudo 가 암호를 기다릴 때 ShellRunner(작업 스레드)가 부른다.
+
+        암호 창은 메인 스레드에서만 만들 수 있으므로 이벤트 큐에 요청을 넣고 기다린다.
+        암호는 메모리에만 두고(파일·설정 저장 안 함) 5분 동안 재사용한다.
+        """
+        now = time.monotonic()
+        if self._sudo_password and (now - self._sudo_password_time) < SUDO_PASSWORD_TTL:
+            return self._sudo_password
+        if threading.current_thread() is threading.main_thread():
+            return None   # 메인 스레드에서는 창을 띄우고 기다릴 수 없다(작업 스레드 전용)
+        box = {"value": None}
+        done = threading.Event()
+        self._sudo_wait = (box, done)
+        try:
+            self.events.put({"type": "sudo_ask", "command": command})
+        except Exception:
+            return None
+        if not done.wait(SUDO_PROMPT_TIMEOUT):
+            return None
+        value = box.get("value") or None
+        if value:
+            self._sudo_password = value
+            self._sudo_password_time = time.monotonic()
+        else:
+            try:
+                self.events.put({"type": "note", "text": tr("note.sudo_cancelled")})
+            except Exception:
+                pass
+        return value
+
+    def _show_sudo_dialog(self, command: str = ""):
+        """관리자(sudo) 암호 입력 창 — 이 결과를 실행 중인 작업 스레드가 기다린다."""
+        wait = getattr(self, "_sudo_wait", None)
+        if not wait:
+            return
+        box, done = wait
+        state = {"sent": False}
+        try:
+            win = tk.Toplevel(self.root)
+            win.title(tr("sudo.title"))
+            win.configure(bg=BG)
+            try:
+                win.attributes("-topmost", True)
+            except Exception:
+                pass
+            try:
+                sw = int(self.root.winfo_screenwidth())
+                sh = int(self.root.winfo_screenheight())
+                win.geometry(f"380x200+{max(0, sw // 2 - 190)}+{max(0, sh // 2 - 100)}")
+            except Exception:
+                pass
+            tk.Label(
+                win, text=tr("sudo.prompt", command=_short_text(command, 90)),
+                bg=BG, fg=FG, font=self.font_small, justify="left", anchor="w", wraplength=340,
+            ).pack(fill="x", padx=12, pady=(12, 8))
+            self._sudo_entry_var = tk.StringVar(value="")
+            entry = tk.Entry(
+                win, textvariable=self._sudo_entry_var, show="•", bg=INPUT_BG, fg=FG,
+                insertbackground=FG, bd=0, highlightthickness=1,
+                highlightbackground="#3a3f47", font=self.font_ui,
+            )
+            entry.pack(fill="x", padx=12, pady=(0, 6))
+            tk.Label(
+                win, text=tr("sudo.hint"), bg=BG, fg=MUTED, font=self.font_tiny,
+                justify="left", anchor="w", wraplength=340,
+            ).pack(fill="x", padx=12)
+            row = tk.Frame(win, bg=BG)
+            row.pack(fill="x", padx=12, pady=(8, 10))
+
+            def finish(value):
+                if state["sent"]:
+                    return
+                state["sent"] = True
+                text = "" if value is None else str(value).strip()
+                box["value"] = text or None
+                self._sudo_dialog = None
+                self._sudo_cancel = None
+                self._sudo_entry_var = None
+                try:
+                    win.destroy()
+                except Exception:
+                    pass
+                done.set()
+
+            def submit(event=None):
+                value = ""
+                try:
+                    value = self._sudo_entry_var.get() if self._sudo_entry_var else ""
+                except Exception:
+                    value = ""
+                finish(value)
+                return "break"
+
+            tk.Button(
+                row, text=tr("sudo.cancel"), command=lambda: finish(None), bg="#3a3f47", fg=FG,
+                activebackground="#4a505a", activeforeground=FG, relief="flat", bd=0,
+                padx=10, cursor="hand2", highlightthickness=0, font=self.font_small,
+            ).pack(side="right", padx=(0, 6))
+            tk.Button(
+                row, text=tr("sudo.ok"), command=submit, bg=ACCENT, fg="white",
+                activebackground="#2f6ae0", activeforeground="white", relief="flat", bd=0,
+                padx=12, cursor="hand2", highlightthickness=0, font=self.font_small,
+            ).pack(side="right")
+            for sequence, handler in (("<Return>", submit), ("<Escape>", lambda e: finish(None))):
+                try:
+                    entry.bind(sequence, handler, add="+")
+                except Exception:
+                    pass
+            try:
+                win.protocol("WM_DELETE_WINDOW", lambda: finish(None))
+            except Exception:
+                pass
+            self._sudo_dialog = win
+            self._sudo_cancel = lambda: finish(None)
+            self._append("\n" + tr("note.sudo_prompt") + "\n", "note")
+            try:
+                win.focus_force()
+            except Exception:
+                pass
+            try:
+                entry.focus_set()
+            except Exception:
+                pass
+        except Exception as exc:
+            self._append("\n" + tr("note.sudo_window_failed", error=exc) + "\n", "err")
+            try:
+                done.set()
+            except Exception:
+                pass
+
     def _on_close(self):
+        self._sudo_password = None  # 메모리에 둔 암호도 함께 버린다
+        if self._sudo_cancel is not None:
+            try:
+                self._sudo_cancel()
+            except Exception:
+                pass
+        _Tooltip.hide_all()
         try:
             save_config(self.cfg)
         except Exception:
@@ -3312,6 +3893,8 @@ class AIBarApp:
         return "break"
 
     def _on_stop(self):
+        if self._sudo_cancel is not None:
+            self._sudo_cancel()   # 암호 창을 기다리는 중이면 먼저 닫는다
         if not self.busy:
             return
         self.cancel.set()
@@ -3389,7 +3972,7 @@ class AIBarApp:
                 self._add_run_row(command)
             self._set_status(tr("status.idle"))
         elif kind == "exec_start":
-            self._append(f"\n$ {event.get('command', '')}\n", "cmd")
+            self._add_command_block(event.get("command", ""))
             self._set_status(tr("status.executing"))
         elif kind == "exec_done":
             self._render_result(event.get("result"))
@@ -3441,6 +4024,8 @@ class AIBarApp:
             self.model_cache = event.get("names") or []
             self._set_status(tr("status.idle"))
             self._show_model_menu(self.model_cache, event.get("x", 0), event.get("y", 0))
+        elif kind == "sudo_ask":
+            self._show_sudo_dialog(event.get("command") or "")
 
     # --- 모델 로드 진행률 UI ----------------------------------------------
     def _show_progress(self, percent: int, text: str = "", done: bool = False):
@@ -3491,23 +4076,58 @@ class AIBarApp:
             self._append(tr("note.no_output") + "\n", "note")
 
     def _add_run_row(self, command: str):
-        frame = tk.Frame(self.chat, bg=CMD_BG)
-        preview = command if len(command) <= 70 else command[:69] + "…"
-        tk.Label(
-            frame, text="$ " + preview.replace("\n", " ; "), bg=CMD_BG, fg=CMD_FG,
-            font=self.font_mono_sm, justify="left", anchor="w",
-        ).pack(side="left", fill="x", expand=True, padx=(6, 4), pady=3)
+        """자동 실행이 꺼져 있을 때: 명령어 블록 + ▶ 실행 버튼 한 줄."""
+        frame = tk.Frame(self.chat, bg=BG)
+        block = command_block_class()(
+            frame, command, font=self.font_mono_sm, width_chars=self._command_chars(offset=90),
+            bg=CMD_BG,
+        )
+        block.pack(side="left", fill="x", expand=True, padx=(0, 4), pady=2)
         tk.Button(
             frame, text=tr("button.run"), command=lambda c=command: self._run_manual(c),
             bg="#3a3f47", fg=FG, activebackground=ACCENT, activeforeground="white",
             relief="flat", bd=0, padx=6, cursor="hand2", highlightthickness=0,
             font=self.font_small,
         ).pack(side="right", padx=(0, 4), pady=2)
-        self.chat.configure(state="normal")
-        self.chat.window_create("end", window=frame, padx=8, pady=2)
-        self.chat.insert("end", "\n")
-        self.chat.configure(state="disabled")
-        self.chat.see("end")
+        self._command_blocks.append(block)
+        self._embed(self.chat, frame)
+
+    def _add_command_block(self, command: str):
+        """실행한 명령어를 드래그 선택·복사할 수 있는 읽기 전용 블록으로 보여 준다."""
+        block = command_block_class()(self.chat, command, font=self.font_mono_sm,
+                             width_chars=self._command_chars())
+        self._command_blocks.append(block)
+        self._embed(self.chat, block)
+        return block
+
+    def _embed(self, text_widget, widget):
+        """채팅창에 위젯 한 개를 넣고 줄바꿈을 보충한다."""
+        try:
+            text_widget.configure(state="normal")
+            text_widget.insert("end", "\n")
+            text_widget.window_create("end", window=widget, padx=8, pady=2)
+            text_widget.insert("end", "\n")
+            text_widget.configure(state="disabled")
+            text_widget.see("end")
+        except Exception as exc:
+            self._append("\n" + tr("note.render_error", error=exc) + "\n", "note")
+
+    def _command_chars(self, offset: int = 40) -> int:
+        """채팅창 폭에 맞춘 명령어 블록의 글자 수(고정폭 8pt ≈ 7.2px/자)."""
+        try:
+            width = int(self.chat.winfo_width() or 0)
+        except Exception:
+            width = 0
+        if width <= 1:
+            try:
+                width = int(self.cfg.get("width") or 380)
+            except Exception:
+                width = 380
+        return max(16, int((width - offset) / 7.2))
+
+    def command_texts(self) -> list[str]:
+        """화면에 올라 있는 명령어 블록들의 글자(`$ 명령`) — 테스트·복사 확인용."""
+        return [block.text_content() for block in list(self._command_blocks)]
 
     # --- 새 대화 / 설정 --------------------------------------------------
     def _on_new_chat(self):
@@ -3521,6 +4141,7 @@ class AIBarApp:
             pass
         self.attachments = []
         self._render_chips()
+        self._command_blocks = []
         self._welcome()
 
     def _open_settings(self):
@@ -3585,6 +4206,7 @@ class AIBarApp:
 
     def _retranslate(self):
         """언어를 바꿨을 때 지금 떠 있는 위젯 글자를 다시 쓴다(재시작 없음)."""
+        _Tooltip.hide_all()  # 이전 언어의 툴팁이 남지 않게
         try:
             self.root.title(tr("app.title"))
         except Exception:

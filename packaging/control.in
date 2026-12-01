@@ -3,8 +3,8 @@ Version: @VERSION@
 Section: utils
 Priority: optional
 Architecture: all
-Depends: python3, python3-tk
-Recommends: xdotool, scrot, wmctrl
+Depends: python3, python3-tk, xdotool, scrot
+Recommends: wmctrl, imagemagick, grim, gnome-screenshot
 Maintainer: Jeonghoon Kim <kjhliebe@gmail.com>
 Installed-Size: @INSTALLED_SIZE@
 Homepage: https://github.com/kjhliebe/DK-Linux-side-bar-AI-chat
@@ -26,6 +26,12 @@ Description: ultra-light AI sidebar for Linux with shell control
  click-to-run command execution (max 3 chained), config stored with
  0600 permissions.
  .
- Screen control needs a capture tool (scrot, gnome-screenshot, imagemagick,
- grim, ...) and, for clicking and typing, xdotool and wmctrl. They are only
+ Screen control needs a capture tool and, for clicking and typing, xdotool and
+ wmctrl. xdotool and scrot are installed automatically as dependencies; wmctrl
+ and the alternative capture tools (imagemagick, grim, gnome-screenshot) are
  recommended, so the app still installs and runs without them.
+ .
+ 1.2.2: command lines are drawn in read-only text blocks you can drag-select
+ and copy (Ctrl+C), tooltips no longer stay on the desktop after the drawer
+ collapses or focus moves, and sudo commands get a small password window
+ instead of failing with "a terminal is required".

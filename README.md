@@ -13,6 +13,9 @@
 - **모델 로드 진행률** *(1.2.0)*: CPU에서 모델이 처음 메모리에 올라가는 동안 `모델 불러오는 중… 65% (4s)` 처럼 %·경과 시간·게이지를 보여주고, 첫 토큰이 오면 100% 후 스트리밍으로 전환
 - **다국어** *(1.2.0)*: ⚙ 설정 → 언어에서 `한국어 · English · 日本語 · 中文` 선택, 저장 즉시(재시작 없이) UI 전체에 반영
 - **하단 모델 바**: `🤖 ollama · qwen2.5-coder:1.5b` 처럼 아주 작게 표시, `▾` 로 즉시 모델/백엔드 교체
+- **명령어 복사** *(1.2.2)*: 명령어(`$ …`)를 **읽기 전용 블록**으로 그려 마우스로 드래그 선택 → `Ctrl+C` (또는 우클릭 → 선택 복사 / 전체 복사)로 복사합니다. 회색 본문과 똑같이 동작합니다
+- **툴팁 정리** *(1.2.2)*: `✕ ＋ ⚙ 🖥️ 📎 📷 ▾ ◀ ▶` 툴팁이 서랍을 접거나 포커스를 옮겨도 바탕화면에 남지 않습니다(새 툴팁·클릭·포커스 이동·접기마다 전부 지움). 번역이 빠진 툴팁 키도 없습니다
+- **sudo 암호 창** *(1.2.2)*: `sudo` 명령이 암호를 기다리면 작은 입력 창이 떠서 받아 갑니다(터미널 없이 동작, 암호는 메모리에만). `xdotool`·`scrot` 는 deb 의 **Depends** 로 자동 설치
 
 ```
 ┌──────────────────────────────┐
@@ -30,7 +33,7 @@
 │ [입력창]                      │
 │ 📎 📷  대기            ■중지 전송⏎│
 ├──────────────────────────────┤
-│ 🤖 ollama · qwen2.5-coder:1.5b ▾  v1.2.1 │
+│ 🤖 ollama · qwen2.5-coder:1.5b ▾  v1.2.2 │
 └──────────────────────────────┘
 ```
 
@@ -47,11 +50,11 @@
 ### 방법 A — deb 패키지 (권장)
 
 ```bash
-sudo apt install ./ai-bar_1.2.1_all.deb
+sudo apt install ./ai-bar_1.2.2_all.deb
 ```
 
-`python3`, `python3-tk` 는 자동으로 함께 설치됩니다.
-화면 제어(🖥️)까지 쓰려면 아래 권장 패키지를 함께 설치하세요(없어도 앱은 정상 동작).
+`python3`, `python3-tk` 와 함께 화면 제어 도구 **`xdotool`·`scrot`** 도 자동으로 함께 설치됩니다
+(`Depends`). 아래 명령은 이미 설치돼 있으면 조용히 넘어갑니다.
 
 ```bash
 sudo apt install xdotool scrot wmctrl
@@ -130,6 +133,9 @@ df -h
 - **연속 실행 제한**: 한 번의 요청에서 자동 실행은 최대 **3회**(⚙ 에서 조절). 그 이상 필요하면 ▶ 버튼으로 넘어갑니다.
 - **■ 중지**: 생성·실행 중 언제든 멈춥니다.
 - 명령은 `stdin` 없이 실행되고(대화형 명령이 멈추지 않음) 기본 제한 시간 120초, 출력은 앞뒤만 남기고 잘라 표시합니다.
+- **명령어 복사** *(1.2.2)*: 노란 `$ 명령` 블록을 마우스로 드래그해 `Ctrl+C`, 또는 우클릭 → 선택 복사 / 전체 복사.
+- **sudo 명령** *(1.2.2)*: 관리자 권한이 필요하면(`sudo -n true` 가 실패) 작은 암호 입력 창이 뜹니다.
+  받은 암호는 `SUDO_ASKPASS` 도우미로만 넘기고(실행 직후 삭제) 앱 메모리에 5분 재사용하며, 설정 파일에는 저장하지 않습니다.
 
 안전장치 기본값: 시스템 프롬프트가 “삭제·설치·sudo·재부팅은 먼저 묻기”를 지시하고, 자동 실행은 기본 OFF입니다.
 장난감 PC라면 ⚙ 에서 자동 실행을 켜고 쓰면 됩니다(권한은 앱을 실행한 사용자 권한 그대로).
@@ -187,7 +193,7 @@ df -h
 |---|---|
 | 전송 | `Enter` (또는 `전송 ⏎` / `Ctrl+Enter`) |
 | 줄바꿈 | `Shift+Enter` |
-| 복사 | 채팅창 **우클릭 → 선택 복사 / 전체 복사** |
+| 복사 | 채팅창·**명령어 블록**을 마우스로 드래그 → `Ctrl+C`, 또는 **우클릭 → 선택 복사 / 전체 복사** *(1.2.2)* |
 | 창 이동 | 상단의 모델명 부분을 **끌어서** 이동 (일반 창은 제목표시줄로도 이동, `borderless: true` 면 상단바로만) |
 | 닫기 | 상단 `✕` |
 | 새 대화 | 상단 `＋` (대화 기록·첨부 초기화) |
@@ -314,8 +320,12 @@ CPU 에서 모델이 처음 메모리에 올라갈 때 몇 초씩 기다리는 �
 | `HTTP 401` | API 키 확인·재입력 |
 | `HTTP 429` | 무료 할당량/잔액 소진 — 다른 키나 로컬 모델로 전환 |
 | 사진을 못 읽음 | 비전 모델로 변경 |
-| 📷·`[SCREENSHOT]` 이 “캡처 도구가 없습니다” | `sudo apt install scrot` (Wayland는 `grim`) |
-| 클릭·입력이 안 됨 | `sudo apt install xdotool wmctrl` (X11 세션인지 확인) |
+| 📷·`[SCREENSHOT]` 이 “캡처 도구가 없습니다” | `sudo apt install scrot` (Wayland는 `grim`). deb 로 설치했다면 1.2.2 부터 자동 설치됩니다 |
+| 클릭·입력이 안 됨 / `/bin/sh: 1: xdotool: not found` | 1.2.2 부터 `xdotool`·`scrot` 가 deb 의 **Depends** 로 함께 설치됩니다. 수동: `sudo apt install xdotool wmctrl` (X11 세션인지 확인) |
+| `sudo: 암호를 읽으려면 터미널이 필요합니다` *(1.2.1 이하)* | 1.2.2 는 sudo 명령 전에 **암호 입력 창**을 띄워 받아 갑니다(터미널 불필요, 암호는 메모리에만). 이 창이 뜨지 않으면 1.2.2 로 업데이트하세요 |
+| 노란 명령어(`$ …`)를 드래그해도 복사가 안 됨 *(1.2.1 이하)* | 1.2.2 는 명령어를 읽기 전용 블록으로 그려 **드래그 → Ctrl+C** 가 됩니다. 클릭한 뒤 `Ctrl+C`, 또는 우클릭 → 선택 복사 |
+| `서랍으로 접기`·`서랍에서 열기` 툴팁이 화면에 계속 떠 있음 *(1.2.1 이하)* | 1.2.2 에서 고쳤습니다 — 새 툴팁·클릭·포커스 이동·서랍 접기마다 모든 툴팁을 지웁니다 |
+| 툴팁에 `tip.new_chat` 같은 키가 그대로 보임 *(1.2.1 이하)* | 1.2.2 에서 번역을 채웠습니다(한/영/일/중). 번역 키 누락은 테스트가 전수 검사합니다 |
 | 창이 화면에 안 보임 | 다른 모니터 설정이면 `ai-bar --width 380` 재실행, 상단을 끌어 이동 |
 | 서랍 탭이 반투명이 아니라 까만 탭으로 보임 | 그 환경(컴포지터/WM)이 `-alpha` 를 지원하지 않는 것입니다. 의도된 폴백이며 그대로 쓰면 됩니다 |
 | 서랍 `▶` 가 안 보임 (1.2.0) | 1.2.1 로 업데이트하면 해결됩니다 — 실제 `tkinter` 에 없는 `.packed` 를 읽던 버그였고, 이제 상단 `✕` 옆 `▶` 로도 접을 수 있습니다 |
@@ -332,7 +342,7 @@ CPU 에서 모델이 처음 메모리에 올라갈 때 몇 초씩 기다리는 �
 
 ```bash
 python3 -m py_compile ai_bar.py                 # 문법 검증
-python3 -m unittest discover -s tests -v        # 217개 테스트 (GUI·화면 불필요)
+python3 -m unittest discover -s tests -v        # 256개 테스트 (GUI·화면 불필요)
 ```
 
 - `tests/tk_api_check.py`: **실제 tkinter API 대조 검사** — 앱 코드가 위젯에 쓰는 속성/메서드가 설치된
@@ -352,15 +362,40 @@ python3 -m unittest discover -s tests -v        # 217개 테스트 (GUI·화면 
 ### .deb 다시 만들기
 
 ```bash
-./packaging/build_deb.sh                 # ai-bar_1.2.1_all.deb 생성
-dpkg-deb --info    ai-bar_1.2.1_all.deb  # 메타데이터 확인 (Recommends: xdotool, scrot, wmctrl)
-dpkg-deb --contents ai-bar_1.2.1_all.deb # 포함 파일 확인
-VERSION=1.2.2 ./packaging/build_deb.sh   # 버전 올리기
+./packaging/build_deb.sh                 # ai-bar_1.2.2_all.deb 생성
+dpkg-deb --info    ai-bar_1.2.2_all.deb  # 메타데이터 확인 (Depends: … xdotool, scrot)
+dpkg-deb --contents ai-bar_1.2.2_all.deb # 포함 파일 확인
+VERSION=1.2.3 ./packaging/build_deb.sh   # 버전 올리기
 ```
 
 ---
 
 ## 12. 변경 이력
+
+### 1.2.2 — 명령어 복사 · 툴팁 잔상 · sudo 암호 창
+
+실제 우분투 미니PC에서 1.2.1 을 쓰며 찍은 화면과 피드백에서 나온 세 가지 문제를 고쳤습니다.
+
+- **노란 명령어를 드래그해 복사할 수 없던 문제**: 명령어는 채팅창의 색 태그로만 그려져,
+  클릭이 입력창으로 포커스를 넘기고 비활성 `Text` 는 클릭으로 포커스를 받지 못해 `Ctrl+C` 가 동작하지 않았습니다.
+  이제 명령어마다 **읽기 전용 `Text` 위젯(`CommandBlock`)** 을 넣고(높이 자동, `state="disabled"`),
+  클릭하면 그 블록이 포커스를 가져가 **드래그 선택 → `Ctrl+C`** 와 **우클릭 → 선택 복사 / 전체 복사** 가 됩니다.
+  `▶ 실행` 대기 줄도 명령을 잘라 보여 주지 않고 같은 블록으로 그려 전체를 복사할 수 있습니다.
+- **툴팁이 사라지지 않던 문제**: `서랍으로 접기`·`서랍에서 열기` 툴팁이 서랍을 접어도 바탕화면에 남고,
+  `tip.new_chat` 이 번역 없이 키 문자열로 보였습니다. `_Tooltip` 을 전면 점검해
+  - 살아 있는 툴팁을 전역(`_Tooltip._active`)으로 추적하고 `hide_all()` 로 한 번에 지움
+    (새 툴팁을 띄울 때 · `<FocusOut>` · `<Unmap>` · `<Destroy>` · `<ButtonPress>` · 서랍 접기/펼치기)
+  - `<Leave>`·클릭·창 접기 시 `after` 예약을 `after_cancel` 로 취소(뒤늦게 뜨는 현상 방지)
+  - 접힌 창 위에는 툴팁을 띄우지 않고, 탭 툴팁도 보관해 지울 수 있게 함
+  - `tip.new_chat` 등 빠진 번역을 4개 국어로 채우고, **번역 키 전수 검사 테스트**를 추가(빠진 키·빈 번역을 잡음)
+- **`xdotool: not found` · `sudo: 암호를 읽으려면 터미널이 필요합니다`**:
+  - `packaging/control.in` 의 **`Depends` 에 `xdotool`, `scrot` 추가** — `sudo apt install ./ai-bar_1.2.2_all.deb`
+    한 번이면 화면 제어 도구까지 함께 설치됩니다(`wmctrl`·`imagemagick`·`grim`·`gnome-screenshot` 는 `Recommends`).
+  - `sudo` 명령은 실행 전에 `sudo -n true` 로 암호 필요 여부를 확인하고, 필요하면 **작은 암호 입력 창**을 띄웁니다
+    (작업 스레드 ↔ 메인 스레드 이벤트 큐). 받은 암호는 `SUDO_ASKPASS` 도우미(0700, 실행 직후 삭제)로 sudo 에 전달하고,
+    앱 메모리에만 5분 재사용하며 파일·설정에는 절대 저장하지 않습니다. 창을 취소하면 예전과 똑같이 동작합니다.
+- 테스트 39개 추가(총 **256개**): 명령어 블록 복사·포커스·높이, 툴팁 8종(새 툴팁·클릭·포커스·접기·숨긴 창),
+  번역 키 전수 검사, `uses_sudo`·askpass 도우미 권한/삭제·가짜 sudo 실행, 암호 창 스레드 전달, 패키징(Depends·버전).
 
 ### 1.2.1 — 서랍 `▶` 버튼이 안 뜨던 버그 수정
 
@@ -403,7 +438,8 @@ VERSION=1.2.2 ./packaging/build_deb.sh   # 버전 올리기
 - 📷 **수동 캡처 버튼**: 지금 화면을 찍어 바로 첨부
 - `[SCREENSHOT]` **자동 캡처·첨부**: AI가 화면을 요청하면 설치된 캡처 도구로 찍어 다음 턴에 이미지로 전달(턴당 최대 2회)
 - 캡처 도구·`xdotool`·`wmctrl` 자동 탐지와 설치 안내, 비전 모델 여부 힌트
-- `Recommends: xdotool, scrot, wmctrl` — `sudo apt install xdotool scrot wmctrl` 권장
+- `Recommends: xdotool, scrot, wmctrl` — `sudo apt install xdotool scrot wmctrl` 권장  
+  *(1.2.2 부터 `xdotool`·`scrot` 는 `Depends` 로 자동 설치, `wmctrl`·`imagemagick`·`grim`·`gnome-screenshot` 는 `Recommends`)*
 - GUI 스모크 테스트 10개 추가(총 126개)
 
 ### 1.0.0 — 첫 공개
@@ -418,7 +454,7 @@ VERSION=1.2.2 ./packaging/build_deb.sh   # 버전 올리기
 A single-file tkinter app that docks an ultra-light AI chat sidebar to the right edge of a Linux screen.
 
 ```bash
-sudo apt install ./ai-bar_1.2.1_all.deb   # or: sudo apt install -y python3-tk && python3 ai_bar.py
+sudo apt install ./ai-bar_1.2.2_all.deb   # or: sudo apt install -y python3-tk && python3 ai_bar.py
 ai-bar                                    # runs from the app menu as “AI Bar”
 ```
 
@@ -429,8 +465,11 @@ ai-bar                                    # runs from the app menu as “AI Bar�
 - **Drawer (1.2.0, fixed in 1.2.1)**: press `▶` next to `✕` in the top bar, or hover the left edge (16 px) and press the `▶` that appears, to hide the bar into a 20 px tab at the right screen edge; press `◀` on the tab to bring it back with input focus restored. Alpha 0.25 → 0.85 on hover, with a clean dark fallback when `-alpha` is unsupported. 1.2.1 fixes the Ubuntu-only `AttributeError: 'Button' object has no attribute 'packed'` that kept the edge arrow hidden. Toggle in ⚙ (on by default).
 - **Model-load progress (1.2.0)**: while the first token is pending the status bar shows `Loading model… 65% (4s)` plus a thin gauge. It checks Ollama `/api/ps` to tell “loading” from “preparing”, uses real percentages when the stream reports them, and caps at 95% until the first token, then 100% and streaming.
 - **Languages (1.2.0)**: ⚙ → **Language** offers 한국어 / English / 日本語 / 中文 and applies immediately after saving (no restart). The system prompt stays Korean to keep it short; only UI text is translated.
+- **Copyable commands (1.2.2)**: each `$ command` line is a read-only text block — drag over it and press `Ctrl+C`, or right-click for copy selection / copy all. Command rows waiting for `▶ Run` are copyable in full too.
+- **Tooltips (1.2.2)**: tooltips are tracked globally and hidden on any new tooltip, click, focus loss or drawer collapse, so nothing stays on the desktop; all tooltip strings are translated in the four languages.
+- **sudo (1.2.2)**: when a `sudo` command needs a password, a small password window asks for it and hands it over through a temporary `SUDO_ASKPASS` helper (deleted right after, never written to config). `xdotool` and `scrot` are now `Depends` of the .deb, so screen control works right after install.
 - **Config**: `~/.config/linux-ai-bar/config.json`, file `0600` / folder `0700`. Keys: `language`, `drawer`, `drawer_tab_width`, `drawer_handle_width`, `drawer_alpha_idle`, `drawer_alpha_hover`, `warmup_load_seconds`, `warmup_ready_seconds`, `width`, `borderless` (default `false`), `history_limit`, `timeout`, `command_timeout`.
-- **Tests**: `python3 -m unittest discover -s tests -v` (217 tests, no display needed; the live-Tk smoke test runs when a display and `python3-tk` are available and is skipped otherwise).
+- **Tests**: `python3 -m unittest discover -s tests -v` (256 tests, no display needed; the live-Tk smoke test runs when a display and `python3-tk` are available and is skipped otherwise).
 
 ---
 

@@ -4,10 +4,13 @@
 실행:  cd projects/linux-ai-bar && python3 -m unittest discover -s tests -v
 """
 
+import ast
 import base64
 import json
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -523,8 +526,8 @@ class TestBorderlessConfig(unittest.TestCase):
         self.assertIs(ai_bar.normalize_config({"borderless": 0})["borderless"], False)
         self.assertIs(ai_bar.normalize_config({})["borderless"], False)
 
-    def test_version_is_1_2_1(self):
-        self.assertEqual(ai_bar.APP_VERSION, "1.2.1")
+    def test_version_is_1_2_2(self):
+        self.assertEqual(ai_bar.APP_VERSION, "1.2.2")
 
 
 class TestConfigSecurity(unittest.TestCase):
@@ -1349,7 +1352,7 @@ class TestGuiSmoke(unittest.TestCase):
         self.app._handle({"type": "exec_start", "command": "df -h"})
         self.app._handle({"type": "exec_done", "command": "df -h",
                           "result": ai_bar.CommandResult(0, "Filesystem 100G", "warn", False, 0.05)})
-        self.assertIn("$ df -h", self.app.chat.buffer)
+        self.assertIn("$ df -h", self.app.command_texts())
         self.assertIn("종료코드 0", self.app.chat.buffer)
         self.assertIn("Filesystem 100G", self.app.chat.buffer)
         self.assertIn("warn", self.app.chat.buffer)
@@ -1384,14 +1387,14 @@ class TestGuiSmoke(unittest.TestCase):
         button = [c for c in row.children if isinstance(c, fake_tk.Button)][0]
         button.invoke()
         self._drain()
-        self.assertIn("$ echo hi", self.app.chat.buffer)
+        self.assertIn("$ echo hi", self.app.command_texts())
         self.assertIn("종료코드 0", self.app.chat.buffer)
         self.assertIn("hi", self.app.chat.buffer)
 
     def test_manual_run_button_executes(self):
         self.app._run_manual("echo manual")
         self._drain()
-        self.assertIn("$ echo manual", self.app.chat.buffer)
+        self.assertIn("$ echo manual", self.app.command_texts())
         self.assertIn("manual", self.app.chat.buffer)
 
     def test_model_menu_and_switch(self):
@@ -2281,7 +2284,7 @@ class TestI18nGui(NewGuiCase):
         self.assertEqual(app.top_check.cget("text"), "Always on top")
         self.assertEqual(app.status_label.cget("text"), "Ready")
         self.assertIn("Chat in the right sidebar", app.chat.buffer)
-        self.assertEqual(app.version_label.cget("text"), "v1.2.1")
+        self.assertEqual(app.version_label.cget("text"), "v1.2.2")
 
     def test_all_four_languages_build(self):
         for code in ai_bar.LANGUAGES:
@@ -2437,6 +2440,37 @@ class TestRealTkinterCompat(unittest.TestCase):
         self.assertFalse(hasattr(fake_tk.Button, "packed"))
         self.assertFalse(hasattr(fake_tk.Toplevel, "packed"))
 
+    def test_command_block_uses_only_real_tkinter(self):
+        """새 명령어 블록(Text)도 실제 tkinter 에 있는 이름만 쓸다(1.2.0 교훈)."""
+        node = None
+        for item in ast.walk(ast.parse(self.source)):
+            if isinstance(item, ast.ClassDef) and item.name == "CommandBlock":
+                node = item
+        self.assertIsNotNone(node, "CommandBlock 클래스를 찾지 못함")
+        defined = set()
+        for item in node.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                defined.add(item.name)
+            elif isinstance(item, ast.Assign):
+                for target in item.targets:
+                    if isinstance(target, ast.Name):
+                        defined.add(target.id)
+        for item in ast.walk(node):   # self.x = ... (인스턴스 속성)도 클래스가 정의한 이름
+            if (isinstance(item, ast.Attribute) and isinstance(item.value, ast.Name)
+                    and item.value.id == "self" and isinstance(item.ctx, ast.Store)):
+                defined.add(item.attr)
+        used = set()
+        for item in ast.walk(node):
+            if (isinstance(item, ast.Attribute) and isinstance(item.value, ast.Name)
+                    and item.value.id == "self"):
+                used.add(item.attr)
+        known = set()
+        for classes in self.api.values():
+            for attrs in classes.values():
+                known |= attrs
+        unknown = sorted((used - defined) - known)
+        self.assertEqual(unknown, [], f"실제 tkinter 에 없는 이름: {unknown}")
+
     def test_fake_tk_winfo_manager_matches_tkinter_semantics(self):
         widget = fake_tk.Frame()
         self.assertEqual(widget.winfo_manager(), "")
@@ -2546,6 +2580,412 @@ class TestLiveTkSmoke(unittest.TestCase):
         app = self._build(drawer=False)
         self.assertEqual(int(app.edge.cget("width")), 0)
         self.assertEqual(app.collapse_btn.cget("state"), "disabled")
+
+
+# ---------------------------------------------------------------------------
+# 1.2.2 — 노란 명령어 블록 드래그 복사 · 툴팁 잔상 · sudo 암호 창 · 패키징
+# ---------------------------------------------------------------------------
+class TestCommandBlockCopy(NewGuiCase):
+    """명령어(`$ ...`) 블록이 본문과 똑같이 선택·복사되는지(사진의 노란 글자 문제)."""
+
+    def test_exec_start_renders_selectable_text_block(self):
+        self.app._handle({"type": "exec_start",
+                          "command": "xdotool key super+w type 'chrome' key Return key alt+F4"})
+        block = self.app._command_blocks[-1]
+        self.assertTrue(getattr(block, "is_command_block", False))
+        self.assertIsInstance(block, fake_tk.Text)      # Label 이 아니라 Text 위젯
+        self.assertEqual(block.cget("state"), "disabled")  # 읽기 전용(보기만) — 선택은 된다
+        self.assertEqual(block.cget("wrap"), "char")
+        self.assertIn("$ xdotool key super+w", block.text_content())
+        self.assertIn(block, self.app.chat.windows)     # 채팅창 안에 들어가 있다
+
+    def test_block_click_takes_its_own_focus(self):
+        self.app._handle({"type": "exec_start", "command": "df -h"})
+        block = self.app._command_blocks[-1]
+        before_input = self.app.input.focus_calls
+        block.event_generate("<Button-1>", x=3, y=3)
+        self.assertGreater(block.focus_forced, 0)        # 클릭하면 블록에 포커스
+        self.assertEqual(self.app.input.focus_calls, before_input)  # 입력창이 가로채지 않는다
+
+    def test_root_click_on_block_does_not_send_focus_to_input(self):
+        self.app._handle({"type": "exec_start", "command": "ls -al"})
+        block = self.app._command_blocks[-1]
+        before = self.app.input.focus_calls
+        self.root.event_generate("<Button-1>", x=1, y=1, widget=block)
+        self.assertEqual(self.app.input.focus_calls, before)
+
+    def test_click_on_chat_body_focuses_chat_not_input(self):
+        before = self.app.input.focus_calls
+        self.root.event_generate("<Button-1>", x=1, y=1, widget=self.app.chat)
+        self.assertEqual(self.app.input.focus_calls, before)
+        self.assertGreater(self.app.chat.focus_forced, 0)
+
+    def test_copy_all_puts_command_on_clipboard(self):
+        self.app._handle({"type": "exec_start", "command": "ls -al"})
+        block = self.app._command_blocks[-1]
+        copied = []
+        block.clipboard_append = lambda text, **kw: copied.append(text)
+        self.assertEqual(block.copy_all(), "$ ls -al")
+        self.assertEqual(copied, ["$ ls -al"])
+
+    def test_copy_selection_uses_selected_text(self):
+        self.app._handle({"type": "exec_start", "command": "ls -al"})
+        block = self.app._command_blocks[-1]
+        copied = []
+        block.clipboard_append = lambda text, **kw: copied.append(text)
+        block.get = lambda first="1.0", last=None: "ls -al" if first == "sel.first" else ""
+        self.assertEqual(block.copy_selection(), "ls -al")
+        self.assertEqual(copied, ["ls -al"])
+
+    def test_ctrl_c_and_right_click_are_bound(self):
+        self.app._handle({"type": "exec_start", "command": "df -h"})
+        block = self.app._command_blocks[-1]
+        for sequence in ("<Control-c>", "<Button-1>", "<Button-3>", "<Configure>"):
+            self.assertIn(sequence, block._binds)
+
+    def test_pending_run_row_keeps_full_copyable_command(self):
+        long_command = "find . -name '*.log' -size +10M -exec ls -lh {} \\;  # " + "x" * 120
+        self.app._handle({"type": "pending", "commands": [long_command]})
+        self.assertEqual(len(self.app.chat.windows), 1)   # ▶ 실행 버튼이 있는 한 줄
+        row = self.app.chat.windows[0]
+        blocks = [c for c in row.children if getattr(c, "is_command_block", False)]
+        self.assertEqual(len(blocks), 1)
+        self.assertIn("x" * 120, blocks[0].text_content())  # 잘라 보여 주지 않는다(복사 가능)
+
+    def test_new_chat_drops_command_blocks(self):
+        self.app._handle({"type": "exec_start", "command": "df -h"})
+        self.app._on_new_chat()
+        self.assertEqual(self.app._command_blocks, [])
+        self.assertEqual(self.app.command_texts(), [])
+
+    def test_estimate_lines_matches_wrapping(self):
+        block_cls = ai_bar.command_block_class()
+        self.assertEqual(block_cls.estimate_lines("$ ls", 40), 1)
+        self.assertEqual(block_cls.estimate_lines("x" * 80, 40), 2)
+        self.assertEqual(block_cls.estimate_lines("a\nb", 40), 2)
+        self.assertEqual(block_cls.estimate_lines("x" * 4000, 40), block_cls.MAX_LINES)
+
+    def test_block_text_is_copied_by_right_click_menu(self):
+        self.app._handle({"type": "exec_start", "command": "uptime"})
+        block = self.app._command_blocks[-1]
+        block._popup(type("E", (), {"x_root": 5, "y_root": 5})())
+        menus = [w for w in block.children if isinstance(w, fake_tk.Menu)]
+        self.assertTrue(menus)
+        self.assertEqual(menus[-1].labels(), [ai_bar.tr("menu.copy_selection"), ai_bar.tr("menu.copy_all")])
+
+
+class TestTooltipDismiss(NewGuiCase):
+    """툴팁이 창/바탕화면에 남지 않는지 — 사진의 "서랍으로 접기"·"서랍에서 열기" 잔상."""
+
+    def test_new_tooltip_hides_the_previous_one(self):
+        first, second = self.app._tooltips[0], self.app._tooltips[1]
+        first._show()
+        second._show()
+        self.assertIsNone(first.window)
+        self.assertEqual(ai_bar._Tooltip.show_count(), 1)
+        second.hide()
+
+    def test_hide_all_clears_every_window(self):
+        self.app._tooltips[0]._show()
+        self.app._tooltips[1]._show()
+        ai_bar._Tooltip.hide_all()
+        self.assertEqual(ai_bar._Tooltip.show_count(), 0)
+
+    def test_collapse_drawer_clears_tooltips(self):
+        tip = self.app._tooltips[0]
+        tip._show()
+        self.assertIsNotNone(tip.window)
+        self.app._drawer_collapse()
+        self.assertEqual(ai_bar._Tooltip.show_count(), 0)
+
+    def test_leave_cancels_pending_schedule(self):
+        tip = self.app._tooltips[0]
+        tip._schedule()
+        self.assertIsNotNone(tip._after_id)
+        tip.hide()
+        self.assertIsNone(tip._after_id)   # 늦게 뜨지 않는다
+        self.assertIsNone(tip.window)
+
+    def test_button_press_and_unmap_hide_tooltip(self):
+        tip = self.app._tooltips[0]
+        tip._show()
+        tip.widget.event_generate("<ButtonPress>", x=1, y=1)
+        self.assertIsNone(tip.window)
+        tip._show()
+        tip.widget.event_generate("<Unmap>")
+        self.assertIsNone(tip.window)
+
+    def test_window_events_hide_all_tooltips(self):
+        tip = self.app._tooltips[0]
+        tip._show()
+        self.root.event_generate("<FocusOut>")
+        self.assertEqual(ai_bar._Tooltip.show_count(), 0)
+        tip._show()
+        self.root.event_generate("<ButtonPress>", x=1, y=1)
+        self.assertEqual(ai_bar._Tooltip.show_count(), 0)
+
+    def test_tooltip_is_not_shown_above_a_hidden_window(self):
+        tip = self.app._tooltips[0]
+        self.root.withdraw()
+        self.assertIsNone(tip._show())
+        self.root.deiconify()
+
+    def test_tab_tooltips_are_tracked(self):
+        self.app._drawer_collapse()
+        self.assertTrue(self.app.tab_tips)
+        self.app.tab_tips[0]._show()
+        self.assertEqual(ai_bar._Tooltip.show_count(), 1)
+
+    def test_new_chat_tip_is_translated(self):
+        for code in ai_bar.LANGUAGES:
+            ai_bar.set_language(code)
+            text = ai_bar.tr("tip.new_chat")
+            self.assertNotEqual(text, "tip.new_chat", f"{code}: 번역 키가 그대로 보임")
+            self.assertTrue(text.strip())
+
+    def test_retranslate_hides_open_tooltips(self):
+        self.app._tooltips[0]._show()
+        self.app._retranslate()
+        self.assertEqual(ai_bar._Tooltip.show_count(), 0)
+
+
+class TestTranslationsComplete(unittest.TestCase):
+    """tr(...)·툴팁 키가 4개 국어(ko/en/ja/zh)에 모두 있는지 전수 검사."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.source = (ROOT / "ai_bar.py").read_text(encoding="utf-8")
+
+    def _keys_used_in_source(self):
+        keys = set()
+        for node in ast.walk(ast.parse(self.source)):
+            if not isinstance(node, ast.Call) or not node.args:
+                continue
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name not in ("tr", "_Tooltip"):
+                continue
+            first = node.args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                keys.add(first.value)
+        return keys
+
+    def test_every_key_has_four_languages(self):
+        keys = self._keys_used_in_source()
+        self.assertGreater(len(keys), 50)
+        problems = []
+        for key in sorted(keys):
+            entry = ai_bar.TEXT.get(key)
+            if not isinstance(entry, dict):
+                problems.append(f"{key}: 사전에 없음")
+                continue
+            for code in ai_bar.LANGUAGES:
+                if not str(entry.get(code) or "").strip():
+                    problems.append(f"{key}: {code} 번역 없음")
+        self.assertEqual(problems, [], "; ".join(problems))
+
+    def test_tooltip_keys_are_registered(self):
+        """_Tooltip 에 넘기는 키가 모두 TEXT 에 있다(사진의 tip.new_chat 처럼 키가 노출되지 않게)."""
+        keys = set()
+        for node in ast.walk(ast.parse(self.source)):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "_Tooltip" and len(node.args) >= 2):
+                second = node.args[1]
+                if isinstance(second, ast.Constant) and isinstance(second.value, str):
+                    keys.add(second.value)
+        self.assertIn("tip.new_chat", keys)
+        self.assertIn("tip.expand_drawer", keys)
+        for key in sorted(keys):
+            self.assertIn(key, ai_bar.TEXT)
+
+
+class TestSudoSupport(unittest.TestCase):
+    """sudo 암호 — xdotool 설치 같은 관리자 명령이 터미널 없이도 되게."""
+
+    def test_sudo_detection(self):
+        self.assertTrue(ai_bar.uses_sudo("sudo apt install xdotool"))
+        self.assertTrue(ai_bar.uses_sudo("cd /tmp && sudo make install"))
+        self.assertTrue(ai_bar.uses_sudo("ls; sudo -k"))
+        self.assertTrue(ai_bar.uses_sudo("  sudo   reboot"))
+        self.assertFalse(ai_bar.uses_sudo("echo sudo is a word"))
+        self.assertFalse(ai_bar.uses_sudo("echo 'sudo apt install x'"))
+        self.assertFalse(ai_bar.uses_sudo("ls -al"))
+        self.assertFalse(ai_bar.uses_sudo(""))
+
+    def test_password_error_detection(self):
+        korean = ("sudo: 암호를 읽으려면 터미널이 필요합니다; -S 옵션을 사용하여 표준 입력으로부터 "
+                  "읽어오거나 askpass 도우미를 설정하십시오\nsudo: 암호가 필요합니다")
+        self.assertTrue(ai_bar.looks_like_sudo_password_error(korean))
+        self.assertTrue(ai_bar.looks_like_sudo_password_error(
+            "sudo: a terminal is required to read the password"))
+        self.assertTrue(ai_bar.looks_like_sudo_password_error(
+            "sudo: no askpass program specified, try setting SUDO_ASKPASS"))
+        self.assertFalse(ai_bar.looks_like_sudo_password_error("/bin/sh: 1: xdotool: not found"))
+        self.assertFalse(ai_bar.looks_like_sudo_password_error(""))
+
+    def test_askpass_helper_is_private_and_removed(self):
+        path = ai_bar.write_askpass_helper("p'w 1")
+        try:
+            self.assertTrue(os.path.exists(path))
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(path)).st_mode), 0o700)
+            text = Path(path).read_text(encoding="utf-8")
+            self.assertIn("#!/bin/sh", text)
+            self.assertNotIn("p'w 1", text)   # shlex.quote 로 감싼다(그대로 노출하지 않음)
+            proc = subprocess.run([path], capture_output=True, text=True)
+            self.assertEqual(proc.stdout.strip(), "p'w 1")
+        finally:
+            ai_bar.remove_askpass_helper(path)
+        self.assertFalse(os.path.exists(path))
+        self.assertFalse(os.path.exists(os.path.dirname(path)))
+
+
+class TestShellRunnerSudo(unittest.TestCase):
+    """가짜 sudo 로 askpass 경로를 실제로 돌려 본다(암호를 그대로 넘기는지)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="ai-bar-fake-sudo-")
+        fake = Path(self.tmp) / "sudo"
+        fake.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"-n\" ]; then exit 1; fi\n"          # sudo -n true → 암호 필요
+            "pw=$(\"$SUDO_ASKPASS\")\n"
+            "if [ \"$pw\" = \"pw123\" ]; then echo \"ran with password\"; exit 0; fi\n"
+            "echo 'sudo: 1 incorrect password attempt' >&2; exit 1\n",
+            encoding="utf-8")
+        fake.chmod(0o755)
+        self._path = os.environ.get("PATH", "")
+        os.environ["PATH"] = self.tmp + os.pathsep + self._path
+
+    def tearDown(self):
+        os.environ["PATH"] = self._path
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_asks_for_password_and_runs(self):
+        prompts = []
+
+        def ask(command):
+            prompts.append(command)
+            return "pw123"
+
+        result = ai_bar.ShellRunner(askpass=ask).run("sudo apt-get install xdotool")
+        self.assertEqual(result.exit_code, 0, result.stderr)
+        self.assertIn("ran with password", result.stdout)
+        self.assertEqual(prompts, ["sudo apt-get install xdotool"])
+        leftovers = list(Path(tempfile.gettempdir()).glob(ai_bar.ASKPASS_DIR_PREFIX + "*"))
+        self.assertEqual(leftovers, [], "임시 askpass 도우미가 남아 있음")
+
+    def test_wrong_password_is_reported(self):
+        result = ai_bar.ShellRunner(askpass=lambda cmd: "nope").run("sudo echo hi")
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("incorrect password", result.stderr)
+
+    def test_cancel_keeps_old_behaviour(self):
+        result = ai_bar.ShellRunner(askpass=lambda cmd: None).run("sudo echo hi")
+        self.assertNotEqual(result.exit_code, 0)
+
+    def test_askpass_not_called_without_sudo(self):
+        calls = []
+
+        def ask(command):
+            calls.append(command)
+            return "pw123"
+
+        result = ai_bar.ShellRunner(askpass=ask).run("echo no-sudo")
+        self.assertEqual(calls, [])
+        self.assertEqual(result.stdout.strip(), "no-sudo")
+
+    def test_runner_without_askpass_still_runs_commands(self):
+        result = ai_bar.ShellRunner().run("echo plain")
+        self.assertEqual(result.stdout.strip(), "plain")
+
+
+class TestSudoDialog(NewGuiCase):
+    """sudo 암호 창이 작업 스레드와 메인 스레드 사이에서 값을 주고받는지."""
+
+    def _next_sudo_event(self, timeout=3.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            while not self.app.events.empty():
+                event = self.app.events.get_nowait()
+                if event.get("type") == "sudo_ask":
+                    return event
+            time.sleep(0.01)
+        self.fail("sudo_ask 이벤트가 오지 않음")
+
+    def _ask_in_thread(self, command):
+        result = {}
+
+        def worker():
+            result["value"] = self.app._ask_sudo_password(command)
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        return thread, result
+
+    def _button(self, text):
+        buttons = []
+
+        def walk(widget):
+            for child in getattr(widget, "children", []):
+                if isinstance(child, fake_tk.Button):
+                    buttons.append(child)
+                walk(child)
+
+        walk(self.app._sudo_dialog)
+        matches = [b for b in buttons if b.cget("text") == text]
+        self.assertTrue(matches, f"{text} 버튼이 없다")
+        return matches[0]
+
+    def test_dialog_returns_typed_password(self):
+        thread, result = self._ask_in_thread("sudo apt-get install xdotool")
+        self.app._handle(self._next_sudo_event())
+        self.assertIsNotNone(self.app._sudo_dialog)
+        self.app._sudo_entry_var.set("pw123")
+        self._button(ai_bar.tr("sudo.ok")).invoke()
+        thread.join(3)
+        self.assertEqual(result.get("value"), "pw123")
+        self.assertIsNone(self.app._sudo_dialog)
+        self.assertIn("sudo 암호", self.app.chat.buffer)
+
+    def test_dialog_cancel_returns_none(self):
+        thread, result = self._ask_in_thread("sudo reboot")
+        self.app._handle(self._next_sudo_event())
+        self._button(ai_bar.tr("sudo.cancel")).invoke()
+        thread.join(3)
+        self.assertIsNone(result.get("value"))
+        self.assertIsNone(self.app._sudo_password)
+
+    def test_password_is_reused_for_a_few_minutes(self):
+        self.app._sudo_password = "cached"
+        self.app._sudo_password_time = time.monotonic()
+        self.assertEqual(self.app._ask_sudo_password("sudo ls"), "cached")
+        self.app._sudo_password_time = 0.0
+        self.assertFalse(self.app._ask_sudo_password("sudo ls"))  # 만료 → 창을 띄우려 함(메인 스레드라 None)
+
+    def test_closing_app_drops_saved_password(self):
+        self.app._sudo_password = "secret"
+        self.app._on_close()
+        self.assertIsNone(self.app._sudo_password)
+
+
+class TestPackaging(unittest.TestCase):
+    """deb 메타데이터·버전 표기(1.2.2)."""
+
+    def test_control_depends_on_gui_tools(self):
+        text = (ROOT / "packaging" / "control.in").read_text(encoding="utf-8")
+        depends = [line for line in text.splitlines() if line.startswith("Depends:")][0]
+        for name in ("python3", "python3-tk", "xdotool", "scrot"):
+            self.assertIn(name, depends)
+        self.assertIn("@VERSION@", text)
+
+    def test_build_script_defaults_to_current_version(self):
+        text = (ROOT / "packaging" / "build_deb.sh").read_text(encoding="utf-8")
+        self.assertIn('VERSION="${VERSION:-' + ai_bar.APP_VERSION + '}"', text)
+
+    def test_readme_names_the_current_deb(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"ai-bar_{ai_bar.APP_VERSION}_all.deb", readme)
+
 
 
 if __name__ == "__main__":
