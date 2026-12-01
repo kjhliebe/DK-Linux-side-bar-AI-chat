@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 APP_NAME = "ai-bar"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 
 # tkinter 는 GUI 실행 시점에만 로드한다(헤드리스 로직 테스트를 위해).
@@ -575,7 +575,8 @@ CONFIG_REV = 2
 
 # 서랍(자동 숨김) 기본값
 DRAWER_TAB_WIDTH = 20       # 접혔을 때 화면 오른쪽 끝에 남는 탭 폭(px)
-DRAWER_HANDLE_WIDTH = 12    # 펼쳐졌을 때 왼쪽 가장자리 핸들 폭(px)
+DRAWER_HANDLE_WIDTH = 16    # 펼쳐졌을 때 왼쪽 가장자리 핸들 폭(px) — 1.2.1 에서 12 → 16
+DRAWER_HANDLE_WIDTH_LEGACY = 12  # 1.2.0 기본값. 1.2.1 에서 16 으로 넓히며 이 값만 옛 기본값으로 본다
 DRAWER_ALPHA_IDLE = 0.25    # 탭이 쉬고 있을 때 투명도(-alpha 지원 시)
 DRAWER_ALPHA_HOVER = 0.85   # 탭에 마우스가 올라왔을 때 투명도
 
@@ -774,9 +775,14 @@ def normalize_config(cfg: dict) -> dict:
     except (TypeError, ValueError):
         cfg["drawer_tab_width"] = DRAWER_TAB_WIDTH
     try:
-        cfg["drawer_handle_width"] = min(32, max(4, int(cfg.get("drawer_handle_width", DRAWER_HANDLE_WIDTH))))
+        handle_width = int(cfg.get("drawer_handle_width", DRAWER_HANDLE_WIDTH))
     except (TypeError, ValueError):
-        cfg["drawer_handle_width"] = DRAWER_HANDLE_WIDTH
+        handle_width = DRAWER_HANDLE_WIDTH
+    if handle_width == DRAWER_HANDLE_WIDTH_LEGACY:
+        # 1.2.0 까지의 기본값(12px)은 창틀 경계와 구분해 겨우 잠을 수 있는 폭이었다.
+        # 사용자가 직접 고른 값이 아니라 저장된 옛 기본값이므로 1.2.1 에서 16px 로 넓힌다.
+        handle_width = DRAWER_HANDLE_WIDTH
+    cfg["drawer_handle_width"] = min(32, max(4, handle_width))
     for key, default in (("drawer_alpha_idle", DRAWER_ALPHA_IDLE), ("drawer_alpha_hover", DRAWER_ALPHA_HOVER)):
         try:
             cfg[key] = min(1.0, max(0.05, float(cfg.get(key, default))))
@@ -2377,6 +2383,16 @@ class AIBarApp:
         # 🧷 서랍 상태 / 반투명(-alpha) 지원 여부는 실제 창에서 한 번만 시험한다
         self._alpha_supported = None
         self.tab_window = None
+        self.tab_label = None
+        self.tab_tip = None
+        self.edge = None
+        self.edge_btn = None
+        self.collapse_btn = None
+        # 탭 창의 -alpha 가 실제로 먹히는지(_set_tab_alpha 가 갱신). 미지원 폴백 판단에 쓴다
+        self._tab_alpha_ok = None
+        # ▶ 가 화면에 배치되어 있는지 — 실제 tkinter 위젯에는 .packed 같은 속성이 없다.
+        # (winfo_manager() 로도 알 수 있지만, 같은 값을 두 곳에 두지 않게 플래그를 정본으로 둔다)
+        self._edge_btn_shown = False
         self.drawer = DrawerController(
             self,
             enabled=bool(self.cfg.get("drawer")),
@@ -2407,7 +2423,7 @@ class AIBarApp:
         # 서랍을 꺼 두어도 프레임은 폭 0 으로 두어, 설정에서 나중에 켜면
         # 다시 배치하지 않고 폭만 넓혀 바로 핸들을 쓸 수 있게 한다.
         edge_width = int(self.cfg.get("drawer_handle_width", DRAWER_HANDLE_WIDTH)) if self.drawer.enabled else 0
-        edge = tk.Frame(root, bg=BG, width=edge_width)
+        edge = tk.Frame(root, bg=BG, width=edge_width, cursor="hand2")
         edge.pack(side="left", fill="y")
         try:
             edge.pack_propagate(False)
@@ -2420,10 +2436,13 @@ class AIBarApp:
         )
         edge.bind("<Enter>", self._on_edge_enter, add="+")
         edge.bind("<Leave>", self._on_edge_leave, add="+")
+        # 핸들 아무 곳이나 눌러도 접을 수 있게 (▶ 가 아직 덜 렌더링됐을 때도 동작)
+        edge.bind("<Button-1>", lambda e: self._drawer_collapse(), add="+")
         btn.bind("<Enter>", lambda e: btn.configure(fg=FG), add="+")
         btn.bind("<Leave>", self._on_edge_leave, add="+")
         self.edge = edge
         self.edge_btn = btn
+        self._edge_btn_shown = False
 
         # ── 상단 바 ────────────────────────────────────────────────────────
         top = tk.Frame(root, bg=PANEL, height=34)
@@ -2441,6 +2460,12 @@ class AIBarApp:
 
         self.close_btn = small_btn(top, "✕", self._on_close, width=1)
         self.close_btn.pack(side="right", padx=(0, 4))
+        # 우분투 창틀의 리사이즈 경계와 헷갈리지 않게, ✕ 옆에도 '서랍으로 접기' 버튼을 둔다.
+        # 왼쪽 가장자리 핸들을 찾지 않아도 언제든 한 번에 접을 수 있다.
+        self.collapse_btn = small_btn(top, "▶", self._drawer_collapse, width=1)
+        if not self.drawer.enabled:
+            self.collapse_btn.configure(state="disabled", fg=MUTED)
+        self.collapse_btn.pack(side="right", padx=(0, 2))
         self.new_btn = small_btn(top, "＋", self._on_new_chat, width=1)
         self.new_btn.pack(side="right")
         self.settings_btn = small_btn(top, "⚙", self._open_settings, width=1)
@@ -2600,6 +2625,7 @@ class AIBarApp:
             _Tooltip(self.shot_btn, "tip.screenshot", self.font_tiny),
             _Tooltip(self.model_btn, "tip.model_menu", self.font_tiny),
             _Tooltip(self.edge, "tip.collapse_drawer", self.font_tiny),
+            _Tooltip(self.collapse_btn, "tip.collapse_drawer", self.font_tiny),
         ]
 
         self._render_chips()
@@ -2691,6 +2717,22 @@ class AIBarApp:
             except Exception:
                 pass
 
+    def _edge_btn_visible(self) -> bool:
+        """▶ 버튼이 지금 화면에 배치되어 있는지.
+
+        실제 tkinter 위젯에는 fake_tk 의 `.packed` 같은 속성이 없다(1.2.0 의
+        AttributeError 원인). 명시적 플래그를 정본으로 두고, 배치 관리자 상태
+        (winfo_manager())로 한 번 더 확인해 창 관리자/재배치 상황에서도 맞게 동작한다.
+        """
+        if self.edge_btn is None:
+            return False
+        if self._edge_btn_shown:
+            return True
+        try:
+            return bool(self.edge_btn.winfo_manager())
+        except Exception:
+            return False
+
     def _on_edge_enter(self, event=None):
         """창 왼쪽 가장자리에 마우스가 오면 ▶ 를 보여준다."""
         if self.edge_btn is None or self.drawer.collapsed or not self.drawer.enabled:
@@ -2700,9 +2742,15 @@ class AIBarApp:
         except Exception:
             height = 1080
         try:
-            if not self.edge_btn.packed:
-                self.edge_btn.pack(side="top", fill="x", pady=(max(20, height // 2 - 18), 0))
+            if not self._edge_btn_visible():
+                self.edge_btn.pack(side="top", fill="x", pady=(max(24, height // 2 - 20), 0))
+                self._edge_btn_shown = True
             self.edge_btn.configure(fg=FG)
+            self.edge_btn.lift()
+        except Exception:
+            self._edge_btn_shown = False
+        try:
+            self.edge.configure(bg=PANEL)  # 핸들 영역을 살짝 밝혀 잡기 쉽게
         except Exception:
             pass
         return None
@@ -2719,7 +2767,13 @@ class AIBarApp:
             return None
         try:
             self.edge_btn.pack_forget()
+            self._edge_btn_shown = False
             self.edge_btn.configure(fg=MUTED)
+        except Exception:
+            pass
+        try:
+            if self.edge is not None:
+                self.edge.configure(bg=BG)
         except Exception:
             pass
         return None
@@ -2756,11 +2810,24 @@ class AIBarApp:
             pass
 
     def drawer_show_tab(self):
-        """화면 오른쪽 끝의 얇은 서랍 탭(◀)을 만든다/보인다."""
+        """화면 오른쪽 끝의 얇은 서랍 탭(◀)을 만든다/보인다.
+
+        실제 tkinter.Toplevel 에서 `overrideredirect(True)` · `-topmost` · `-alpha` 는
+        창 관리자/컴포지터에 따라 예외를 내거나 조용히 무시한다. 하나가 실패해도 탭은
+        반드시 뜨도록 각 옵션을 따로 감싸고, 창은 먼저 숨긴 채로 만든 뒤 마지막에 보인다
+        (보이기 전 옵션 변경은 X11 에서 깜빡임·경계 깨짐을 만든다).
+        """
         if self.tab_window is None:
             try:
                 win = tk.Toplevel(self.root)
-                win.overrideredirect(True)
+                try:
+                    win.withdraw()  # 옵션을 다 잡은 뒤에 보인다
+                except Exception:
+                    pass
+                try:
+                    win.overrideredirect(True)
+                except Exception:
+                    pass
                 win.configure(bg=PANEL_DARK)
                 label = tk.Label(
                     win, text="◀", bg=PANEL_DARK, fg=MUTED, font=self.font_small,
@@ -2781,6 +2848,7 @@ class AIBarApp:
                 self.tab_tip = _Tooltip(win, "tip.expand_drawer", self.font_tiny)
             except Exception:
                 self.tab_window = None
+                self.tab_label = None
                 return
         try:
             sw = self.root.winfo_screenwidth()
@@ -2796,7 +2864,9 @@ class AIBarApp:
             self.tab_window.deiconify()
         except Exception:
             pass
+        # deiconify 뒤에는 일부 창 관리자가 -topmost 를 되돌린다 → 한 번 더 올린다
         try:
+            self.tab_window.attributes("-topmost", True)
             self.tab_window.lift()
         except Exception:
             pass
@@ -2816,31 +2886,47 @@ class AIBarApp:
             return None
         return self.drawer.hover_tab(False)
 
+    def _set_tab_alpha(self, value: float) -> bool:
+        """탭 창에 -alpha 를 적용하고 실제로 먹혔는지 확인한다(미지원이면 False)."""
+        if self.tab_window is None:
+            return False
+        value = min(1.0, max(0.05, float(value)))
+        try:
+            self.tab_window.attributes("-alpha", value)
+            got = float(self.tab_window.attributes("-alpha"))
+        except Exception:
+            return False
+        return abs(got - value) < 0.06
+
     def drawer_set_tab_alpha(self, alpha):
         """alpha=None 이면 -alpha 미지원 환경 → 어두운 불투명 폴백 스타일."""
         if self.tab_window is None:
             return
         if alpha is None:
-            try:
-                self.tab_window.attributes("-alpha", 1.0)
-            except Exception:
-                pass
+            self._tab_alpha_ok = False
+            self._set_tab_alpha(1.0)
             try:
                 self.tab_label.configure(bg=PANEL_DARK, fg=FG)
                 self.tab_window.configure(bg=PANEL_DARK)
             except Exception:
                 pass
             return
-        try:
-            self.tab_window.attributes("-alpha", float(alpha))
-        except Exception:
-            pass
+        self._tab_alpha_ok = self._set_tab_alpha(float(alpha))
+        if not self._tab_alpha_ok:
+            # -alpha 가 무시되는 컴포지터: 투명 대신 또렷한 불투명 탭으로 대체
+            try:
+                self.tab_label.configure(bg=PANEL_DARK, fg=FG)
+                self.tab_window.configure(bg=PANEL_DARK)
+            except Exception:
+                pass
 
     def drawer_set_tab_hover(self, hovering: bool):
         if self.tab_window is None:
             return
+        # 루트 창이 아니라 '탭 창'이 -alpha 를 실제로 받았는지로 색을 정한다(폴백이면 밝게)
+        alpha_ok = self.alpha_supported if self._tab_alpha_ok is None else self._tab_alpha_ok
         try:
-            self.tab_label.configure(fg=ACCENT if hovering else (FG if not self.alpha_supported else MUTED))
+            self.tab_label.configure(fg=ACCENT if hovering else (FG if not alpha_ok else MUTED))
         except Exception:
             pass
 
@@ -3481,12 +3567,19 @@ class AIBarApp:
             if self.edge is not None:
                 width = int(self.cfg.get("drawer_handle_width", DRAWER_HANDLE_WIDTH)) \
                     if self.drawer.enabled else 0
-                self.edge.configure(width=width)
+                self.edge.configure(width=width, bg=BG)
                 if not self.drawer.enabled and self.edge_btn is not None:
                     try:
                         self.edge_btn.pack_forget()
+                        self._edge_btn_shown = False
                     except Exception:
                         pass
+            # 상단 바의 ▶ 도 서랍이 꺼지면 함께 비활성
+            if self.collapse_btn is not None:
+                self.collapse_btn.configure(
+                    state="normal" if self.drawer.enabled else "disabled",
+                    fg=FG if self.drawer.enabled else MUTED,
+                )
         except Exception:
             pass
 

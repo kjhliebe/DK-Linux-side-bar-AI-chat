@@ -23,6 +23,7 @@ sys.path.insert(0, str(HERE))
 
 import ai_bar  # noqa: E402
 import fake_tk  # noqa: E402
+import tk_api_check  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -522,8 +523,8 @@ class TestBorderlessConfig(unittest.TestCase):
         self.assertIs(ai_bar.normalize_config({"borderless": 0})["borderless"], False)
         self.assertIs(ai_bar.normalize_config({})["borderless"], False)
 
-    def test_version_is_1_2_0(self):
-        self.assertEqual(ai_bar.APP_VERSION, "1.2.0")
+    def test_version_is_1_2_1(self):
+        self.assertEqual(ai_bar.APP_VERSION, "1.2.1")
 
 
 class TestConfigSecurity(unittest.TestCase):
@@ -1361,10 +1362,10 @@ class TestGuiSmoke(unittest.TestCase):
             self.app._on_attach()
         self.assertEqual(len(self.app.attachments), 1)
         self.assertEqual(len(self.app.chips.children), 1)
-        self.assertTrue(self.app.chips.packed)
+        self.assertTrue(self.app.chips.winfo_manager())
         self.app._remove_attachment(0)
         self.assertEqual(self.app.attachments, [])
-        self.assertFalse(self.app.chips.packed)
+        self.assertFalse(self.app.chips.winfo_manager())
 
     def test_send_flow_with_mock_server(self):
         self.server.responses = ["```bash\necho hi\n```"]
@@ -1420,8 +1421,8 @@ class TestGuiSmoke(unittest.TestCase):
             dialog = ai_bar.SettingsDialog(self.app)
             dialog.provider_var.set("openai")
             dialog._on_provider_change()
-            self.assertTrue(dialog.frames["openai"].packed)
-            self.assertFalse(dialog.frames["ollama"].packed)
+            self.assertTrue(dialog.frames["openai"].winfo_manager())
+            self.assertFalse(dialog.frames["ollama"].winfo_manager())
             dialog.openai_url_var.set(cloud.url)
             dialog.openai_key_var.set("sk-test")
             dialog.model_var.set("gpt-4o-mini")
@@ -1486,7 +1487,7 @@ class TestGuiSmoke(unittest.TestCase):
         self.assertEqual(self.app.attachments[0]["kind"], "image")
         self.assertTrue(self.app.attachments[0]["b64"])
         self.assertEqual(len(self.app.chips.children), 1)
-        self.assertTrue(self.app.chips.packed)
+        self.assertTrue(self.app.chips.winfo_manager())
         self.assertIn("현재 화면을 첨부했습니다", self.app.chat.buffer)
         self.assertIn("scrot", self.app.chat.buffer)
         self.assertTrue(self.app.status_label.cget("text").startswith("📷"))
@@ -2042,24 +2043,24 @@ class TestDrawerGui(NewGuiCase):
         self.assertTrue(self.app.drawer.enabled)
         self.assertIsNotNone(self.app.edge)
         self.assertIsNotNone(self.app.edge_btn)
-        self.assertTrue(self.app.edge.packed)
-        self.assertFalse(self.app.edge_btn.packed)  # 호버 전에는 숨어 있다
+        self.assertTrue(self.app.edge.winfo_manager())
+        self.assertFalse(self.app.edge_btn.winfo_manager())  # 호버 전에는 숨어 있다
 
     def test_edge_hover_shows_arrow(self):
         self.app.edge.event_generate("<Enter>", x=2, y=300)
-        self.assertTrue(self.app.edge_btn.packed)
+        self.assertTrue(self.app.edge_btn.winfo_manager())
         self.assertEqual(self.app.edge_btn.cget("text"), "▶")
         self.app.edge.event_generate("<Leave>", x=2, y=300)
-        self.assertFalse(self.app.edge_btn.packed)
+        self.assertFalse(self.app.edge_btn.winfo_manager())
 
     def test_moving_from_edge_onto_arrow_keeps_it_visible(self):
         """핸들 → ▶ 버튼으로 포인터가 옴겨도(NotifyInferior) 버튼이 사라지면 안 된다."""
         self.app.edge.event_generate("<Enter>", x=2, y=300)
-        self.assertTrue(self.app.edge_btn.packed)
+        self.assertTrue(self.app.edge_btn.winfo_manager())
         self.app.edge.event_generate("<Leave>", detail="NotifyInferior", x=2, y=300)
-        self.assertTrue(self.app.edge_btn.packed)
+        self.assertTrue(self.app.edge_btn.winfo_manager())
         self.app.edge_btn.event_generate("<Leave>", x=2, y=300)
-        self.assertFalse(self.app.edge_btn.packed)
+        self.assertFalse(self.app.edge_btn.winfo_manager())
 
     def test_tab_leave_ignores_move_into_label(self):
         self.app._drawer_collapse()
@@ -2124,13 +2125,123 @@ class TestDrawerGui(NewGuiCase):
     def test_alpha_supported_probe(self):
         self.assertTrue(self.app.alpha_supported)  # fake_tk 는 -alpha 를 기억한다
 
+    # --- 1.2.1: fake_tk 전용 속성 제거 · 핸들/상단 접기 버튼 · 탭 창 옵션 ------
+    def test_edge_handle_is_wide_enough(self):
+        """1.2.1: 왼쪽 핸들을 14~16px 로 넓혀 창틀 경계와 구분해 잡기 쉽게."""
+        self.assertTrue(14 <= ai_bar.DRAWER_HANDLE_WIDTH <= 16)
+        self.assertEqual(int(self.app.edge.cget("width")), ai_bar.DRAWER_HANDLE_WIDTH)
+        self.assertEqual(int(self.app.cfg["drawer_handle_width"]), ai_bar.DRAWER_HANDLE_WIDTH)
+
+    def test_old_default_handle_width_is_migrated(self):
+        """1.2.0 이 저장한 기본값 12px 은 사용자가 고른 값이 아니므로 16px 로 넓힌다."""
+        cfg = ai_bar.normalize_config({"drawer_handle_width": 12})
+        self.assertEqual(cfg["drawer_handle_width"], ai_bar.DRAWER_HANDLE_WIDTH)
+        # 사용자가 직접 고른 20/8 같은 값은 그대로 둔다
+        self.assertEqual(ai_bar.normalize_config({"drawer_handle_width": 20})["drawer_handle_width"], 20)
+        self.assertEqual(ai_bar.normalize_config({"drawer_handle_width": 8})["drawer_handle_width"], 8)
+
+    def test_edge_hover_uses_flag_and_winfo_manager_not_fake_packed(self):
+        """▶ 표시 여부는 플래그 + winfo_manager() 로만 판단한다(.packed 는 실제 tkinter 에 없다)."""
+        self.assertFalse(hasattr(fake_tk.Widget, "packed"))
+        self.assertFalse(hasattr(fake_tk.Button(master=None), "packed"))
+        self.assertFalse(self.app._edge_btn_shown)
+        self.assertEqual(self.app.edge_btn.winfo_manager(), "")
+        self.app.edge.event_generate("<Enter>", x=2, y=300)
+        self.assertTrue(self.app._edge_btn_shown)
+        self.assertEqual(self.app.edge_btn.winfo_manager(), "pack")
+        self.assertEqual(self.app.edge.cget("bg"), ai_bar.PANEL)  # 핸들 영역이 밝아진다
+        self.app.edge.event_generate("<Leave>", x=2, y=300)
+        self.assertFalse(self.app._edge_btn_shown)
+        self.assertEqual(self.app.edge_btn.winfo_manager(), "")
+        self.assertEqual(self.app.edge.cget("bg"), ai_bar.BG)
+
+    def test_repeated_edge_enter_does_not_double_pack(self):
+        """Enter 가 여러 번 와도 한 번만 pack 한다(중복 pack 은 실제 Tk 에서 순서를 흔든다)."""
+        calls = []
+        original = self.app.edge_btn.pack
+
+        def counting(**kw):
+            calls.append(kw)
+            return original(**kw)
+
+        self.app.edge_btn.pack = counting
+        self.app.edge.event_generate("<Enter>", x=2, y=300)
+        self.app.edge.event_generate("<Enter>", x=2, y=300)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(self.app._edge_btn_shown)
+
+    def test_clicking_handle_area_collapses(self):
+        """▶ 가 아직 그려지기 전에도 핸들 아무 곳이나 누르면 접힌다."""
+        self.app.edge.event_generate("<Button-1>", x=4, y=300)
+        self.assertTrue(self.app.drawer.collapsed)
+
+    def test_topbar_has_collapse_button_next_to_close(self):
+        self.assertIsNotNone(self.app.collapse_btn)
+        self.assertEqual(self.app.collapse_btn.cget("text"), "▶")
+        self.assertEqual(self.app.collapse_btn.cget("state"), "normal")
+        # ✕ 바로 왼쪽에 붙어 있다(✕ 다음에 side=right 로 배치)
+        siblings = list(self.app.topbar.children)
+        self.assertEqual(siblings.index(self.app.collapse_btn), siblings.index(self.app.close_btn) + 1)
+        self.app.collapse_btn.invoke()
+        self.assertTrue(self.app.drawer.collapsed)
+        self.assertFalse(self.root._viewable)
+
+    def test_topbar_collapse_button_disabled_when_drawer_off(self):
+        cfg = dict(ai_bar.DEFAULT_CONFIG)
+        cfg.update({"ollama_url": self.server.url, "models": {"ollama": "qwen2.5-coder:1.5b"},
+                    "drawer": False})
+        app = ai_bar.AIBarApp(fake_tk.Tk(), cfg)
+        self.assertEqual(app.collapse_btn.cget("state"), "disabled")
+        self.assertFalse(app._drawer_collapse())  # 비활성이라도 직접 부르면 안내만
+        dialog = ai_bar.SettingsDialog(app)
+        dialog.drawer_var.set(True)
+        dialog.save()
+        self.assertEqual(app.collapse_btn.cget("state"), "normal")
+
+    def test_collapse_button_has_tooltip(self):
+        texts = [tip.text for tip in self.app._tooltips]
+        self.assertIn("서랍으로 접기", texts)
+
+    def test_tab_window_alpha_options_set_without_error(self):
+        """overrideredirect · -topmost · -alpha 가 실제 Toplevel 에서도 예외 없이 걸린다."""
+        self.assertTrue(self.app._drawer_collapse())
+        win = self.app.tab_window
+        self.assertTrue(win._over)                       # overrideredirect(True)
+        self.assertIs(win._attrs.get("-topmost"), True)  # attributes("-topmost", True)
+        self.assertAlmostEqual(win._alpha, 0.25, places=2)  # -alpha 적용
+        self.assertEqual(win.winfo_manager(), "")
+
+    def test_tab_alpha_unsupported_falls_back_to_opaque(self):
+        """-alpha 를 무시하는 컴포지터면 예외 없이 불투명한 또렷한 탭으로 대체."""
+        self.app._drawer_collapse()
+
+        def _reject(*args):
+            raise fake_tk.TclError("alpha not supported")
+
+        self.app.tab_window.attributes = _reject
+        self.app.drawer_set_tab_alpha(0.25)  # 예외가 새어 나오면 실패
+        self.assertEqual(self.app.tab_label.cget("fg"), ai_bar.FG)
+        self.assertEqual(self.app.tab_label.cget("bg"), ai_bar.PANEL_DARK)
+        # 폴백(불투명) 에서는 호버를 벗어나도 화살표를 흐리지 않는다(어두운 배경에 묻힘 방지)
+        self.app.drawer_set_tab_hover(True)
+        self.assertEqual(self.app.tab_label.cget("fg"), ai_bar.ACCENT)
+        self.app.drawer_set_tab_hover(False)
+        self.assertEqual(self.app.tab_label.cget("fg"), ai_bar.FG)
+
+    def test_set_tab_alpha_reports_support(self):
+        self.app._drawer_collapse()
+        self.assertTrue(self.app._set_tab_alpha(0.5))
+        self.assertAlmostEqual(self.app.tab_window._alpha, 0.5, places=2)
+        self.app.tab_window.attributes = lambda *a: (_ for _ in ()).throw(fake_tk.TclError("x"))
+        self.assertFalse(self.app._set_tab_alpha(0.5))
+
 
 class TestProgressGui(NewGuiCase):
     def test_progress_event_updates_status_and_gauge(self):
         self.app._handle({"type": "progress", "percent": 65, "stage": "load",
                           "elapsed": 4.0, "text": "모델 불러오는 중… 65% (4s)"})
         self.assertEqual(self.app.status_label.cget("text"), "모델 불러오는 중… 65% (4s)")
-        self.assertTrue(self.app.progress_frame.packed)
+        self.assertTrue(self.app.progress_frame.winfo_manager())
         self.assertAlmostEqual(float(self.app.progress_fill.place_info.get("relwidth")), 0.65, places=3)
 
     def test_done_event_fills_gauge_then_hides(self):
@@ -2139,13 +2250,13 @@ class TestProgressGui(NewGuiCase):
         self.assertAlmostEqual(float(self.app.progress_fill.place_info.get("relwidth")), 1.0, places=3)
         self.assertTrue(any(call[1] == self.app._hide_progress for call in self.root._after))
         self.app._hide_progress()
-        self.assertFalse(self.app.progress_frame.packed)
+        self.assertFalse(self.app.progress_frame.winfo_manager())
 
     def test_delta_hides_gauge(self):
         self.app._handle({"type": "progress", "percent": 40, "stage": "load", "text": "40%"})
-        self.assertTrue(self.app.progress_frame.packed)
+        self.assertTrue(self.app.progress_frame.winfo_manager())
         self.app._handle({"type": "delta", "text": "네"})
-        self.assertFalse(self.app.progress_frame.packed)
+        self.assertFalse(self.app.progress_frame.winfo_manager())
         self.assertIn("네", self.app.chat.buffer)
 
     def test_send_flow_shows_progress_for_slow_model(self):
@@ -2155,7 +2266,7 @@ class TestProgressGui(NewGuiCase):
         self.app._on_send()
         self._drain()
         self.assertIn("늦은 응답입니다", self.app.chat.buffer)
-        self.assertFalse(self.app.progress_frame.packed)
+        self.assertFalse(self.app.progress_frame.winfo_manager())
         self.assertEqual(self.app.status_label.cget("text"), "대기")
 
 
@@ -2170,7 +2281,7 @@ class TestI18nGui(NewGuiCase):
         self.assertEqual(app.top_check.cget("text"), "Always on top")
         self.assertEqual(app.status_label.cget("text"), "Ready")
         self.assertIn("Chat in the right sidebar", app.chat.buffer)
-        self.assertEqual(app.version_label.cget("text"), "v1.2.0")
+        self.assertEqual(app.version_label.cget("text"), "v1.2.1")
 
     def test_all_four_languages_build(self):
         for code in ai_bar.LANGUAGES:
@@ -2274,6 +2385,167 @@ class TestTooltips(NewGuiCase):
         self.app.edge.event_generate("<Enter>", x=2, y=300)
         self.app.edge.event_generate("<Leave>", x=2, y=300)
         self.assertTrue(self.app.edge_btn is not None)
+
+
+# ---------------------------------------------------------------------------
+# 1.2.1 — 실제 tkinter 호환성 검사 (가짜 tk 에만 있는 속성을 앱이 쓰면 잡아낸다)
+# ---------------------------------------------------------------------------
+class TestRealTkinterCompat(unittest.TestCase):
+    """`tests/fake_tk.py` 에만 있는 이름을 앱 코드가 쓰면 실제 우분투에서만 터진다.
+
+    1.2.0 의 `AttributeError: 'Button' object has no attribute 'packed'` 가 바로 그것이다.
+    실제 tkinter 소스를 정적으로 읽어(화면·libtk 없이) 앱이 위젯에 쓰는 이름을 대조한다.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.api = tk_api_check.real_tkinter_api()
+        cls.source = (ROOT / "ai_bar.py").read_text(encoding="utf-8")
+
+    def setUp(self):
+        if not self.api:
+            self.skipTest("tkinter 소스를 찾을 수 없음")
+
+    def test_real_tkinter_api_is_read(self):
+        """tkinter 소스에서 위젯 API 를 실제로 뽑아냈는지(검사기가 돌고 있는지)."""
+        misc = set()
+        for classes in self.api.values():
+            for attrs in classes.values():
+                misc |= attrs
+        for name in ("pack", "pack_forget", "winfo_manager", "winfo_ismapped",
+                     "overrideredirect", "attributes", "configure", "cget", "bind"):
+            self.assertIn(name, misc)
+        self.assertNotIn("packed", misc)  # 실제 tkinter 에는 .packed 가 없다
+
+    def test_app_uses_only_real_tkinter_widget_attributes(self):
+        problems = tk_api_check.fake_only_attributes(self.source, self.api)
+        message = "; ".join(f"{cls}.{attr} (line {lineno})" for cls, attr, lineno in problems)
+        self.assertEqual(problems, [], f"실제 tkinter 에 없는 속성/메서드: {message}")
+
+    def test_checker_catches_the_1_2_0_bug(self):
+        """검사기 자체가 1.2.0 의 `self.edge_btn.packed` 를 잡아내는지 확인."""
+        assert "self._edge_btn_visible()" in self.source
+        broken = self.source.replace("if not self._edge_btn_visible():",
+                                     "if not self.edge_btn.packed:")
+        self.assertNotEqual(broken, self.source)
+        problems = tk_api_check.fake_only_attributes(broken, self.api)
+        self.assertIn("packed", [attr for _, attr, _ in problems])
+
+    def test_fake_tk_offers_no_packed_attribute(self):
+        """fake_tk 도 실제 tkinter 처럼 `.packed` 없이 winfo_manager() 로 배치를 알린다."""
+        self.assertFalse(hasattr(fake_tk.Widget, "packed"))
+        self.assertFalse(hasattr(fake_tk.Button, "packed"))
+        self.assertFalse(hasattr(fake_tk.Toplevel, "packed"))
+
+    def test_fake_tk_winfo_manager_matches_tkinter_semantics(self):
+        widget = fake_tk.Frame()
+        self.assertEqual(widget.winfo_manager(), "")
+        widget.pack(side="left")
+        self.assertEqual(widget.winfo_manager(), "pack")
+        widget.pack_forget()
+        self.assertEqual(widget.winfo_manager(), "")
+        widget.grid(row=0, column=0)
+        self.assertEqual(widget.winfo_manager(), "grid")
+        widget.grid_forget()
+        widget.place(x=1, y=2)
+        self.assertEqual(widget.winfo_manager(), "place")
+        widget.place_forget()
+        self.assertEqual(widget.winfo_manager(), "")
+
+
+class TestLiveTkSmoke(unittest.TestCase):
+    """진짜 tkinter 창으로 한 번 돌려 본다(화면·python3-tk 가 있는 환경에서만).
+
+    헤드리스(CI·컨테이너)에서는 tkinter import 또는 Tk() 생성이 실패하므로 skip 한다.
+    우분투처럼 실제 화면이 있으면 1.2.0 의 ▶ 버그를 포함한 서랍 동작을 그대로 검증한다.
+    """
+
+    def setUp(self):
+        try:
+            import tkinter  # noqa: F401
+            root = tkinter.Tk()
+        except Exception as exc:  # ImportError(libtk 없음) 또는 TclError(DISPLAY 없음)
+            self.skipTest(f"실제 tkinter/디스플레이 없음: {exc}")
+        root.withdraw()
+        self.root = root
+        self._orig = (ai_bar.tk, ai_bar.ttk, ai_bar.tkfont, ai_bar.filedialog)
+        import tkinter as tk
+        import tkinter.filedialog as filedialog
+        import tkinter.font as tkfont
+        import tkinter.ttk as ttk
+        ai_bar.tk, ai_bar.ttk, ai_bar.tkfont, ai_bar.filedialog = tk, ttk, tkfont, filedialog
+        self.server = MockOllama(ps=[]).start()
+        self._cfg_env_before = os.environ.get("AI_BAR_CONFIG")
+        handle, self._cfg_path = tempfile.mkstemp(suffix="-ai-bar.json")
+        os.close(handle)
+        os.unlink(self._cfg_path)
+        os.environ["AI_BAR_CONFIG"] = self._cfg_path
+        self.app = None
+
+    def tearDown(self):
+        try:
+            if self.app is not None:
+                self.app.root.destroy()
+            self.root.destroy()
+        except Exception:
+            pass
+        self.server.stop()
+        ai_bar.tk, ai_bar.ttk, ai_bar.tkfont, ai_bar.filedialog = self._orig
+        ai_bar.set_language("ko")
+        if self._cfg_env_before is None:
+            os.environ.pop("AI_BAR_CONFIG", None)
+        else:
+            os.environ["AI_BAR_CONFIG"] = self._cfg_env_before
+        for suffix in ("", ".tmp"):
+            try:
+                os.unlink(self._cfg_path + suffix)
+            except OSError:
+                pass
+
+    def _build(self, **overrides):
+        cfg = dict(ai_bar.DEFAULT_CONFIG)
+        cfg.update({"ollama_url": self.server.url, "models": {"ollama": "qwen2.5-coder:1.5b"},
+                    "width": 380, "always_on_top": False})
+        cfg.update(overrides)
+        self.app = ai_bar.AIBarApp(self.root, cfg)
+        self.root.update_idletasks()
+        return self.app
+
+    def test_edge_arrow_appears_on_hover_in_real_tk(self):
+        """1.2.0 의 AttributeError 재현 지점: 실제 tkinter.Button 에는 .packed 가 없다."""
+        app = self._build()
+        self.assertFalse(hasattr(app.edge_btn, "packed"))
+        self.assertEqual(app.edge_btn.winfo_manager(), "")
+        app.edge.event_generate("<Enter>", x=3, y=200)
+        self.root.update()
+        self.assertEqual(app.edge_btn.winfo_manager(), "pack")
+        self.assertTrue(app.edge_btn.winfo_ismapped())
+        app.edge.event_generate("<Leave>", x=3, y=200)
+        self.root.update()
+        self.assertEqual(app.edge_btn.winfo_manager(), "")
+
+    def test_collapse_and_expand_in_real_tk(self):
+        app = self._build()
+        app.collapse_btn.invoke()
+        self.root.update()
+        self.assertTrue(app.drawer.collapsed)
+        self.assertFalse(self.root.winfo_viewable())
+        win = app.tab_window
+        self.assertIsNotNone(win)
+        self.root.update()
+        self.assertTrue(win.winfo_viewable())
+        self.assertEqual(win.winfo_manager(), "")        # overrideredirect → 배치관리자 없음
+        self.assertTrue(int(win.overrideredirect()))
+        # 탭을 누르면 다시 펼쳐지고 입력창에 포커스가 돌아온다
+        win.event_generate("<Button-1>", x=2, y=2)
+        self.root.update()
+        self.assertFalse(app.drawer.collapsed)
+        self.assertTrue(self.root.winfo_viewable())
+
+    def test_drawer_off_has_zero_width_edge_in_real_tk(self):
+        app = self._build(drawer=False)
+        self.assertEqual(int(app.edge.cget("width")), 0)
+        self.assertEqual(app.collapse_btn.cget("state"), "disabled")
 
 
 if __name__ == "__main__":

@@ -9,14 +9,14 @@
 - **사진·파일 첨부**: 📎 로 이미지/텍스트 파일을 붙이고 입력창 위 칩으로 확인·제거
 - **화면 제어**(선택, 🖥️): 켜면 AI가 `[SCREENSHOT]` 으로 화면을 요청해 보고, `xdotool`/`wmctrl` 로 클릭·입력. 꺼 두면 프롬프트가 그대로 가벼움
 - **📷 화면 캡처 버튼**: 지금 화면을 한 번 찍어 바로 첨부 (비전 모델에서 “이 화면 설명해줘”)
-- **🧷 서랍(auto-hide)** *(1.2.0)*: 창 왼쪽 가장자리의 `▶` 를 누르면 화면 오른쪽 끝의 얇은 탭(20px)으로 접히고, 탭의 `◀` 를 누르면 입력창 포커스와 함께 다시 펼쳐짐
+- **🧷 서랍(auto-hide)** *(1.2.0, 1.2.1 수정)*: 창 왼쪽 가장자리(16px)에 마우스를 올리면 `▶` 가 나타나고, 누르면 화면 오른쪽 끝의 얇은 탭(20px)으로 접힙니다. 상단 바 `✕` 옆의 `▶` 로도 언제든 한 번에 접을 수 있고, 탭의 `◀` 를 누르면 입력창 포커스와 함께 다시 펼쳐집니다
 - **모델 로드 진행률** *(1.2.0)*: CPU에서 모델이 처음 메모리에 올라가는 동안 `모델 불러오는 중… 65% (4s)` 처럼 %·경과 시간·게이지를 보여주고, 첫 토큰이 오면 100% 후 스트리밍으로 전환
 - **다국어** *(1.2.0)*: ⚙ 설정 → 언어에서 `한국어 · English · 日本語 · 中文` 선택, 저장 즉시(재시작 없이) UI 전체에 반영
 - **하단 모델 바**: `🤖 ollama · qwen2.5-coder:1.5b` 처럼 아주 작게 표시, `▾` 로 즉시 모델/백엔드 교체
 
 ```
 ┌──────────────────────────────┐
-│ qwen2.5-coder:1.5b  항상위 🖥️ ⚙ ＋ ✕│
+│ qwen2.5-coder:1.5b  항상위 🖥️ ⚙ ＋ ▶ ✕│
 ├──────────────────────────────┤
 │ 🧑 디스크 용량 확인해줘         │
 │                              │
@@ -30,7 +30,7 @@
 │ [입력창]                      │
 │ 📎 📷  대기            ■중지 전송⏎│
 ├──────────────────────────────┤
-│ 🤖 ollama · qwen2.5-coder:1.5b ▾  v1.2.0 │
+│ 🤖 ollama · qwen2.5-coder:1.5b ▾  v1.2.1 │
 └──────────────────────────────┘
 ```
 
@@ -47,7 +47,7 @@
 ### 방법 A — deb 패키지 (권장)
 
 ```bash
-sudo apt install ./ai-bar_1.2.0_all.deb
+sudo apt install ./ai-bar_1.2.1_all.deb
 ```
 
 `python3`, `python3-tk` 는 자동으로 함께 설치됩니다.
@@ -147,7 +147,7 @@ df -h
 | **Anthropic** | Base URL(기본 `https://api.anthropic.com`), API Key, 모델(`claude-3-5-haiku-latest` 등) |
 | **자동 실행** | 확인 없이 바로 셸 실행 |
 | **🖥️ 화면 제어(GUI)** | AI가 `[SCREENSHOT]` 으로 화면을 요청할 수 있게 함. 켜면 프롬프트에 안내 3줄이 붙고, 아래에 감지된 캡처 도구·`xdotool`·`wmctrl` 유무가 표시됨 |
-| **🧷 서랍** *(1.2.0)* | 창 왼쪽 가장자리의 `▶` 로 오른쪽 끝 얇은 탭에 접기(자동 숨김). 기본 켜짐. 끄면 왼쪽 핸들(12px)이 사라지고 항상 펼친 상태로 둠 |
+| **🧷 서랍** *(1.2.0)* | 창 왼쪽 가장자리의 `▶`(또는 상단 바 `✕` 옆의 `▶`)로 오른쪽 끝 얇은 탭에 접기(자동 숨김). 기본 켜짐. 끄면 왼쪽 핸들(16px)이 사라지고 상단 `▶` 도 비활성, 항상 펼친 상태로 둠 |
 | **항상 위** | 다른 창 위에 고정 (상단 체크박스와 동일) |
 | **연속 실행 / num_ctx / num_predict** | 자동 실행 최대 횟수, 문맥 길이, 응답 최대 토큰 (작을수록 빠름) |
 
@@ -170,7 +170,7 @@ df -h
 
 자주 건드리는 값(직접 편집): `width`(폭, 기본 380), `borderless`(제목표시줄 없는 바 형태, 기본 false = 일반 창),
 `language`(`ko`/`en`/`ja`/`zh`), `drawer`(서랍 on/off, 기본 true), `drawer_tab_width`(접힌 탭 폭, 기본 20),
-`drawer_handle_width`(왼쪽 핸들 폭, 기본 12), `drawer_alpha_idle`/`drawer_alpha_hover`(탭 투명도 0.25 → 0.85),
+`drawer_handle_width`(왼쪽 핸들 폭, 기본 16 — 1.2.0 의 기본값 12 는 자동으로 16 이 됨), `drawer_alpha_idle`/`drawer_alpha_hover`(탭 투명도 0.25 → 0.85),
 `warmup_load_seconds`/`warmup_ready_seconds`(진행률 곡선의 시간 상수, 기본 3.0 / 0.8초),
 `history_limit`(전송할 최근 메시지 수), `timeout`(응답 대기 초), `command_timeout`(명령 제한 시간 초).
 
@@ -192,7 +192,7 @@ df -h
 | 닫기 | 상단 `✕` |
 | 새 대화 | 상단 `＋` (대화 기록·첨부 초기화) |
 | 모델/백엔드 교체 | 하단 `▾` → 공급자 또는 모델 선택 |
-| 서랍으로 접기 *(1.2.0)* | 창 왼쪽 가장자리에 마우스를 올려 `▶` 클릭 |
+| 서랍으로 접기 *(1.2.0)* | 상단 `✕` 옆의 `▶` 를 누르거나, 창 왼쪽 가장자리(16px)에 마우스를 올려 나타나는 `▶` / 핸들 아무 곳이나 클릭 |
 | 서랍에서 다시 열기 *(1.2.0)* | 화면 오른쪽 끝 탭의 `◀` 클릭 (입력창 포커스 복원) |
 | 언어 바꾸기 *(1.2.0)* | ⚙ 설정 → 언어 (Language) → 저장 |
 | 현재 화면 첨부 | 입력창 옆 📷 (또는 🖥️ 를 켜고 AI에게 “화면 보고 …”) |
@@ -243,19 +243,22 @@ df -h
 
 ---
 
-## 8. 서랍 · 로딩 진행률 · 언어 (1.2.0)
+## 8. 서랍 · 로딩 진행률 · 언어 (1.2.0 / 서랍 1.2.1 수정)
 
 ### 🧷 서랍 (auto-hide drawer)
 
 화면 오른쪽을 계속 차지하지 않도록, 바를 화면 오른쪽 끝의 얇은 탭으로 접어 둘 수 있습니다.
 
-1. 창이 펼쳐져 있을 때 **왼쪽 가장자리(기본 12px)** 에 마우스를 올리면 반투명 `▶` 가 나타납니다.
+1. 창이 펼쳐져 있을 때 **상단 바 `✕` 옆의 `▶`** 를 누르거나, **왼쪽 가장자리(기본 16px)** 에 마우스를 올려 나타나는 `▶` 를 누릅니다.
 2. `▶` 를 누르면 메인 창이 숨고, **화면 오른쪽 끝에 폭 20px 탭**만 남습니다.
 3. 탭에 마우스를 올리면 `◀` 가 선명해지고(투명도 0.25 → 0.85), **클릭하면 입력창 포커스를 되살려** 다시 펼쳐집니다.
 
-- 반투명은 `-alpha` 를 지원하는 X11/Wayland 컴포지터에서 동작하고, 지원하지 않으면 **어두운 불투명 탭**으로 깔끔하게 대체됩니다(오류 없음).
+- 1.2.0 에서는 실제 우분투 `tkinter` 에 없는 속성(`.packed`)을 써서 왼쪽 `▶` 가 아예 뜨지 않았습니다. 1.2.1 은 배치 여부를 `winfo_manager()` 와 명시적 플래그로만 판단합니다(회귀 테스트 포함).
+- 핸들은 16px 로 넓혔고, 마우스를 올리면 핸들 영역이 밝아져 잡기 쉽습니다. **핸들 아무 곳이나 눌러도** 접힙니다.
+- 우분투 창틀의 리사이즈 경계와 헷갈리지 않도록 상단 바 `✕` 옆에도 같은 `▶` 를 두었습니다(서랍을 끄면 이 버튼도 비활성).
+- 반투명은 `-alpha` 를 지원하는 X11/Wayland 컴포지터에서 동작하고, 지원하지 않으면 **어두운 불투명 탭**으로 깔끔하게 대체됩니다(오류 없음). 탭 창은 `overrideredirect` · `-topmost` · `-alpha` 를 각각 따로 감싸 하나가 실패해도 탭은 반드시 뜨도록 했습니다.
 - 기본은 켜짐. ⚙ 설정의 **🧷 서랍** 체크를 끄면 왼쪽 핸들이 사라지고 항상 펼친 상태가 됩니다(재시작 없이 바로 적용).
-- `borderless: true` 여부와 관계없이 동작하며, 펼칠 때 `focus_force()` + `focus_set()` 로 포커스를 복원하므로 1.1.1 의 키보드 입력 동작은 그대로입니다.
+- `borderless: true` 여부와 관계없이 동작하며, 펼칠 때 `focus_force()` + `focus_set()` 로 포커스를 복원합니다.
 
 ### ⏳ 모델 로드 진행률
 
@@ -315,6 +318,7 @@ CPU 에서 모델이 처음 메모리에 올라갈 때 몇 초씩 기다리는 �
 | 클릭·입력이 안 됨 | `sudo apt install xdotool wmctrl` (X11 세션인지 확인) |
 | 창이 화면에 안 보임 | 다른 모니터 설정이면 `ai-bar --width 380` 재실행, 상단을 끌어 이동 |
 | 서랍 탭이 반투명이 아니라 까만 탭으로 보임 | 그 환경(컴포지터/WM)이 `-alpha` 를 지원하지 않는 것입니다. 의도된 폴백이며 그대로 쓰면 됩니다 |
+| 서랍 `▶` 가 안 보임 (1.2.0) | 1.2.1 로 업데이트하면 해결됩니다 — 실제 `tkinter` 에 없는 `.packed` 를 읽던 버그였고, 이제 상단 `✕` 옆 `▶` 로도 접을 수 있습니다 |
 | 서랍이 불필요함 | ⚙ 설정 → **🧷 서랍** 체크를 끄면 왼쪽 핸들이 사라집니다(기본 켜짐) |
 | UI 가 영어/일어/중국어로 보임 | ⚙ 설정 → **언어 (Language)** → `한국어 (ko)` 저장 |
 | `모델 불러오는 중… 95%` 에서 잠깐 머무름 | 첫 토큰을 기다리는 중입니다(정상). 계속 95% 라면 `ollama ps` 로 모델 상태·CPU 사양을 확인하세요 |
@@ -328,9 +332,12 @@ CPU 에서 모델이 처음 메모리에 올라갈 때 몇 초씩 기다리는 �
 
 ```bash
 python3 -m py_compile ai_bar.py                 # 문법 검증
-python3 -m unittest discover -s tests -v        # 198개 테스트 (GUI 불필요)
+python3 -m unittest discover -s tests -v        # 217개 테스트 (GUI·화면 불필요)
 ```
 
+- `tests/tk_api_check.py`: **실제 tkinter API 대조 검사** — 앱 코드가 위젯에 쓰는 속성/메서드가 설치된
+  `tkinter` 소스에 실제로 있는지 정적으로 확인합니다(1.2.0 의 `.packed` 같은 fake 전용 이름 재발 방지).
+  화면이 있는 환경에서는 `TestLiveTkSmoke` 가 진짜 `tkinter` 창으로 서랍 호버·접기/펼치기도 확인합니다(없으면 skip).
 - `tests/test_logic.py`: 명령 블록 파싱, `/api/tags`·`/v1/models` 파싱, 스트리밍, 자동 실행 한도(3회),
   첨부 처리, 설정 0600 권한, Provider 변환(OpenAI content parts·Anthropic system/messages),
   화면 제어(프롬프트 분기, `[SCREENSHOT]` 캡처·첨부·턴당 한도, 캡처 도구 탐지·실패 처리),
@@ -345,15 +352,28 @@ python3 -m unittest discover -s tests -v        # 198개 테스트 (GUI 불필�
 ### .deb 다시 만들기
 
 ```bash
-./packaging/build_deb.sh                 # ai-bar_1.2.0_all.deb 생성
-dpkg-deb --info    ai-bar_1.2.0_all.deb  # 메타데이터 확인 (Recommends: xdotool, scrot, wmctrl)
-dpkg-deb --contents ai-bar_1.2.0_all.deb # 포함 파일 확인
-VERSION=1.2.1 ./packaging/build_deb.sh   # 버전 올리기
+./packaging/build_deb.sh                 # ai-bar_1.2.1_all.deb 생성
+dpkg-deb --info    ai-bar_1.2.1_all.deb  # 메타데이터 확인 (Recommends: xdotool, scrot, wmctrl)
+dpkg-deb --contents ai-bar_1.2.1_all.deb # 포함 파일 확인
+VERSION=1.2.2 ./packaging/build_deb.sh   # 버전 올리기
 ```
 
 ---
 
 ## 12. 변경 이력
+
+### 1.2.1 — 서랍 `▶` 버튼이 안 뜨던 버그 수정
+
+- **버그**: 실제 우분투 `tkinter` 에서 왼쪽 가장자리 `▶` 가 표시되지 않던 문제(`AttributeError: 'Button' object has no attribute 'packed'`).
+  `_on_edge_enter` 가 `fake_tk` 에만 있는 `.packed` 를 읽었고, 이 예외를 `except Exception: pass` 가 삼켜 버튼이 배치되지 않았습니다.
+  배치 여부 판단을 `winfo_manager()` + 명시적 플래그(`_edge_btn_shown`)로 바꾸고, 앱 전체에서 `fake_tk` 전용 속성/메서드를 전수 점검했습니다.
+- **재발 방지**: `tests/fake_tk.py` 에서 `.packed` 를 없애고 실제 `tkinter` 처럼 `winfo_manager()` / `winfo_ismapped()` 만 제공합니다.
+  테스트에 **실제 tkinter API 대조 검사**(`tests/tk_api_check.py` — 앱이 위젯에 쓰는 이름이 설치된 tkinter 에 있는지 정적 검사, 화면 불필요)와
+  **실제 창 스모크 테스트**(화면·`python3-tk` 가 있으면 실행, 없으면 skip)를 추가했습니다.
+- **접근성**: 왼쪽 핸들 폭 12px → **16px**, 호버 시 핸들 영역이 밝아지고 핸들 아무 곳이나 눌러도 접힘(1.2.0 기본값 12 는 설정에서 자동으로 16 으로 옮겨짐).
+  상단 바 `✕` 옆에 **`▶`(서랍으로 접기)** 버튼 추가 — 창틀 리사이즈 경계와 헷갈리지 않고 언제든 한 번에 접을 수 있습니다.
+- **탭 창 점검**: `tab_window` 의 `overrideredirect(True)` · `-topmost` · `-alpha` 를 각각 따로 감싸고, 숨긴 채 만든 뒤 보이도록 정리.
+  `-alpha` 가 무시되는 컴포지터면 읽어서 확인하고 어두운 불투명 탭으로 폴백합니다.
 
 ### 1.2.0 — 서랍 · 모델 로드 진행률 · 다국어
 
@@ -398,7 +418,7 @@ VERSION=1.2.1 ./packaging/build_deb.sh   # 버전 올리기
 A single-file tkinter app that docks an ultra-light AI chat sidebar to the right edge of a Linux screen.
 
 ```bash
-sudo apt install ./ai-bar_1.2.0_all.deb   # or: sudo apt install -y python3-tk && python3 ai_bar.py
+sudo apt install ./ai-bar_1.2.1_all.deb   # or: sudo apt install -y python3-tk && python3 ai_bar.py
 ai-bar                                    # runs from the app menu as “AI Bar”
 ```
 
@@ -406,11 +426,11 @@ ai-bar                                    # runs from the app menu as “AI Bar�
 - **Commands**: the model proposes shell commands in ```` ```bash ```` blocks; the app runs them and feeds stdout/stderr back. Auto-run is **off** by default — press `▶ Run` yourself (chained auto-runs max 3).
 - **Screen control (🖥️, optional)**: lets the AI ask for `[SCREENSHOT]` and click/type with `xdotool`/`wmctrl`. Off means the ~130-token prompt stays untouched.
 - **Attachments**: 📎 for photos/files, 📷 to capture the current screen, up to 4 per message.
-- **Drawer (1.2.0)**: hover the left edge and press `▶` to hide the bar into a 20 px tab at the right screen edge; press `◀` on the tab to bring it back with input focus restored. Alpha 0.25 → 0.85 on hover, with a clean dark fallback when `-alpha` is unsupported. Toggle in ⚙ (on by default).
+- **Drawer (1.2.0, fixed in 1.2.1)**: press `▶` next to `✕` in the top bar, or hover the left edge (16 px) and press the `▶` that appears, to hide the bar into a 20 px tab at the right screen edge; press `◀` on the tab to bring it back with input focus restored. Alpha 0.25 → 0.85 on hover, with a clean dark fallback when `-alpha` is unsupported. 1.2.1 fixes the Ubuntu-only `AttributeError: 'Button' object has no attribute 'packed'` that kept the edge arrow hidden. Toggle in ⚙ (on by default).
 - **Model-load progress (1.2.0)**: while the first token is pending the status bar shows `Loading model… 65% (4s)` plus a thin gauge. It checks Ollama `/api/ps` to tell “loading” from “preparing”, uses real percentages when the stream reports them, and caps at 95% until the first token, then 100% and streaming.
 - **Languages (1.2.0)**: ⚙ → **Language** offers 한국어 / English / 日本語 / 中文 and applies immediately after saving (no restart). The system prompt stays Korean to keep it short; only UI text is translated.
 - **Config**: `~/.config/linux-ai-bar/config.json`, file `0600` / folder `0700`. Keys: `language`, `drawer`, `drawer_tab_width`, `drawer_handle_width`, `drawer_alpha_idle`, `drawer_alpha_hover`, `warmup_load_seconds`, `warmup_ready_seconds`, `width`, `borderless` (default `false`), `history_limit`, `timeout`, `command_timeout`.
-- **Tests**: `python3 -m unittest discover -s tests -v` (198 tests, no display needed).
+- **Tests**: `python3 -m unittest discover -s tests -v` (217 tests, no display needed; the live-Tk smoke test runs when a display and `python3-tk` are available and is skipped otherwise).
 
 ---
 

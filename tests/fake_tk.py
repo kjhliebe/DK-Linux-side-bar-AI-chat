@@ -50,7 +50,7 @@ class Widget:
         self.master = master
         self.options = dict(kw)
         self.children = []
-        self.packed = False
+        self._manager = ""      # "pack" | "grid" | "place" | "" (배치 안 됨)
         self.destroyed = False
         self.popped = None
         self._after = []
@@ -69,31 +69,37 @@ class Widget:
             master.children.append(self)
 
     # --- geometry -----------------------------------------------------
+    # 실제 tkinter 위젯에는 `.packed` 같은 속성이 없다. 배치 여부는 winfo_manager()
+    # (또는 winfo_ismapped())로만 확인한다 — fake 에만 있는 속성을 앱 코드가 쓰면
+    # 실제 우분투에서는 AttributeError 가 나기 때문이다(1.2.0 의 ▶ 버그).
     def pack(self, **kw):
-        self.packed = True
+        self._manager = "pack"
         return self
 
     def pack_forget(self):
-        self.packed = False
+        self._manager = ""
 
     def pack_propagate(self, flag):
         return None
 
     def grid(self, **kw):
-        self.packed = True
+        self._manager = "grid"
         return self
 
     def grid_forget(self):
-        self.packed = False
+        self._manager = ""
 
     def place(self, **kw):
-        self.packed = True
+        self._manager = "place"
         self.place_info = dict(kw)
         return self
 
     def place_forget(self):
-        self.packed = False
+        self._manager = ""
         self.place_info = {}
+
+    def winfo_manager(self):
+        return self._manager
 
     def lift(self):
         return None
@@ -205,7 +211,7 @@ class Widget:
         return 1080
 
     def winfo_ismapped(self):
-        return self.packed
+        return bool(self._manager) and self._viewable
 
     def focus_set(self):
         self.focus_calls += 1
@@ -310,6 +316,10 @@ class Label(Widget):
 
 
 class Button(Widget):
+    def __init__(self, master=None, **kw):
+        kw.setdefault("state", "normal")  # 실제 tkinter.Button 의 기본 state
+        super().__init__(master, **kw)
+
     def invoke(self):
         if self.options.get("state") == "disabled":
             return None
