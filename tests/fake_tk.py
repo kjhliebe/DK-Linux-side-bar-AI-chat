@@ -1,0 +1,419 @@
+# -*- coding: utf-8 -*-
+"""헤드리스 환경용 아주 작은 tkinter 대역(stub).
+
+GUI 코드(AIBarApp, SettingsDialog)를 실제 화면 없이 그대로 실행해 보기 위한 것이다.
+위젯은 값을 저장하고 호출을 받아주기만 하며, 없는 메서드는 AttributeError 를 낸다
+(오타나 잘못된 Tk 호출을 테스트가 잡아내도록 하기 위해).
+"""
+
+from types import SimpleNamespace
+
+
+class TclError(Exception):
+    pass
+
+
+class Variable:
+    _default = None
+
+    def __init__(self, master=None, value=None, name=None):
+        self._value = self._default if value is None else value
+
+    def get(self):
+        return self._value
+
+    def set(self, value):
+        self._value = value
+
+    def trace_add(self, *args, **kwargs):
+        return "trace"
+
+
+class StringVar(Variable):
+    _default = ""
+
+
+class BooleanVar(Variable):
+    _default = False
+
+
+class IntVar(Variable):
+    _default = 0
+
+
+class DoubleVar(Variable):
+    _default = 0.0
+
+
+class Widget:
+    def __init__(self, master=None, **kw):
+        self.master = master
+        self.options = dict(kw)
+        self.children = []
+        self.packed = False
+        self.destroyed = False
+        self.popped = None
+        self._after = []
+        self._binds = {}
+        self._protocols = {}
+        self._geometry = ""
+        self._title = ""
+        self._over = False
+        if master is not None and hasattr(master, "children"):
+            master.children.append(self)
+
+    # --- geometry -----------------------------------------------------
+    def pack(self, **kw):
+        self.packed = True
+        return self
+
+    def pack_forget(self):
+        self.packed = False
+
+    def pack_propagate(self, flag):
+        return None
+
+    def grid(self, **kw):
+        self.packed = True
+        return self
+
+    def grid_forget(self):
+        self.packed = False
+
+    def place(self, **kw):
+        self.packed = True
+        return self
+
+    # --- config -------------------------------------------------------
+    def configure(self, **kw):
+        for key, value in kw.items():
+            self.options[key] = value
+        if "text" in kw:
+            self.options["text"] = kw["text"]
+        return None
+
+    config = configure
+
+    def cget(self, key):
+        return self.options.get(key, "")
+
+    def __getitem__(self, key):
+        return self.options.get(key, "")
+
+    def __setitem__(self, key, value):
+        self.options[key] = value
+
+    def keys(self):
+        return list(self.options)
+
+    # --- events -------------------------------------------------------
+    def bind(self, sequence=None, func=None, add=None):
+        if sequence is not None:
+            self._binds[sequence] = func
+        return ""
+
+    def unbind(self, sequence=None):
+        self._binds.pop(sequence, None)
+
+    def event_generate(self, sequence, **kw):
+        callback = self._binds.get(sequence)
+        if callback:
+            callback(SimpleNamespace(**kw))
+
+    def after(self, ms, func=None, *args):
+        self._after.append((ms, func, args))
+        return f"after#{len(self._after)}"
+
+    def after_cancel(self, token):
+        return None
+
+    def protocol(self, name, func=None):
+        self._protocols[name] = func
+
+    def invoke(self):
+        callback = self.options.get("command")
+        if callback:
+            return callback()
+        return None
+
+    # --- misc ---------------------------------------------------------
+    def winfo_children(self):
+        return list(self.children)
+
+    def winfo_rootx(self):
+        return 0
+
+    def winfo_rooty(self):
+        return 1084
+
+    def winfo_x(self):
+        return 1540
+
+    def winfo_y(self):
+        return 0
+
+    def winfo_screenwidth(self):
+        return 1920
+
+    def winfo_screenheight(self):
+        return 1080
+
+    def winfo_width(self):
+        return 380
+
+    def winfo_height(self):
+        return 1080
+
+    def winfo_ismapped(self):
+        return self.packed
+
+    def focus_set(self):
+        return None
+
+    def focus_get(self):
+        return self
+
+    def update_idletasks(self):
+        return None
+
+    def update(self):
+        return None
+
+    def title(self, text=None):
+        if text is not None:
+            self._title = text
+        return self._title
+
+    def geometry(self, spec=None):
+        if spec is not None:
+            self._geometry = spec
+        return self._geometry
+
+    def overrideredirect(self, flag=None):
+        if flag is not None:
+            self._over = bool(flag)
+        return self._over
+
+    def attributes(self, *args):
+        return 0
+
+    def tk_popup(self, x, y, entry=""):
+        self.popped = (x, y)
+
+    def grab_set(self):
+        return None
+
+    def clipboard_clear(self, **kw):
+        return None
+
+    def clipboard_append(self, text, **kw):
+        return None
+
+    def see(self, index):
+        return None
+
+    def yview(self, *args):
+        return None
+
+    def tag_configure(self, *args, **kw):
+        return None
+
+    def tag_add(self, *args, **kw):
+        return None
+
+    def tag_remove(self, *args, **kw):
+        return None
+
+    def destroy(self):
+        for child in list(self.children):
+            child.destroy()
+        self.children = []
+        self.destroyed = True
+        if self.master is not None and hasattr(self.master, "children"):
+            try:
+                self.master.children.remove(self)
+            except ValueError:
+                pass
+
+    def mainloop(self):
+        return None
+
+    def quit(self):
+        return None
+
+
+class Frame(Widget):
+    pass
+
+
+class Label(Widget):
+    @property
+    def text(self):
+        return self.options.get("text", "")
+
+
+class Button(Widget):
+    def invoke(self):
+        if self.options.get("state") == "disabled":
+            return None
+        callback = self.options.get("command")
+        return callback() if callback else None
+
+
+class Checkbutton(Widget):
+    def invoke(self):
+        var = self.options.get("variable")
+        if var is not None:
+            var.set(not var.get())
+        callback = self.options.get("command")
+        return callback() if callback else None
+
+
+class Entry(Widget):
+    def __init__(self, master=None, **kw):
+        super().__init__(master, **kw)
+        self._var = kw.get("textvariable")
+
+    def get(self):
+        return self._var.get() if self._var is not None else ""
+
+    def insert(self, index, text):
+        if self._var is not None:
+            self._var.set(self._var.get() + text)
+
+    def delete(self, first, last=None):
+        if self._var is not None:
+            self._var.set("")
+
+
+class Text(Widget):
+    def __init__(self, master=None, **kw):
+        super().__init__(master, **kw)
+        self.buffer = ""
+        self.windows = []
+        self.tags_used = []
+
+    def insert(self, index, text, tags=None):
+        if index in ("end", "insert"):
+            self.buffer += text
+        else:
+            self.buffer += text
+        self.tags_used.append((text, tags))
+        return None
+
+    def delete(self, first, last=None):
+        if first == "1.0" and last in ("end", None):
+            self.buffer = ""
+
+    def get(self, first, last=None):
+        if first == "sel.first":
+            raise TclError("no selection")
+        return self.buffer
+
+    def window_create(self, index, **kw):
+        self.windows.append(kw.get("window"))
+        return len(self.windows)
+
+
+class Scrollbar(Widget):
+    def set(self, *args):
+        return None
+
+
+class Menu(Widget):
+    def __init__(self, master=None, **kw):
+        super().__init__(master, **kw)
+        self.entries = []
+
+    def add_command(self, label="", command=None, **kw):
+        self.entries.append({"label": label, "command": command, **kw})
+
+    def add_separator(self, **kw):
+        self.entries.append({"label": "---", "command": None})
+
+    def add_checkbutton(self, label="", command=None, **kw):
+        self.entries.append({"label": label, "command": command, **kw})
+
+    def add_cascade(self, label="", menu=None, **kw):
+        self.entries.append({"label": label, "command": None, "menu": menu})
+
+    def labels(self):
+        return [entry["label"] for entry in self.entries]
+
+    def invoke_label(self, label):
+        for entry in self.entries:
+            if entry["label"] == label:
+                if entry.get("command"):
+                    return entry["command"]()
+                return None
+        raise KeyError(label)
+
+    def tk_popup(self, x, y, entry=""):
+        self.popped = (x, y)
+
+
+class Toplevel(Widget):
+    pass
+
+
+class Tk(Widget):
+    def __init__(self, *args, **kw):
+        super().__init__(None, **kw)
+        self.master = None
+
+
+class Combobox(Widget):
+    def __init__(self, master=None, textvariable=None, values=None, **kw):
+        super().__init__(master, **kw)
+        self._var = textvariable
+        self._values = list(values or [])
+
+    def configure(self, **kw):
+        if "values" in kw:
+            self._values = list(kw.pop("values"))
+        return super().configure(**kw)
+
+    config = configure
+
+    def cget(self, key):
+        if key == "values":
+            return tuple(self._values)
+        return super().cget(key)
+
+    def get_values(self):
+        return list(self._values)
+
+    def set(self, value):
+        if self._var is not None:
+            self._var.set(value)
+
+    def get(self):
+        return self._var.get() if self._var is not None else ""
+
+    def current(self, index=None):
+        if index is None:
+            try:
+                return self._values.index(self.get())
+            except ValueError:
+                return -1
+        if 0 <= index < len(self._values):
+            self.set(self._values[index])
+
+
+# --- module-level names the app uses -------------------------------------
+LabelFrame = Frame
+Canvas = Widget
+Listbox = Widget
+messagebox = SimpleNamespace(showerror=lambda *a, **k: None,
+                             showinfo=lambda *a, **k: None,
+                             showwarning=lambda *a, **k: None,
+                             askyesno=lambda *a, **k: True)
+ttk = SimpleNamespace(Combobox=Combobox, Scrollbar=Scrollbar, Frame=Frame,
+                     Label=Label, Button=Button, Style=lambda *a, **k: SimpleNamespace())
+font = SimpleNamespace(families=lambda *a, **k: [],
+                       Font=lambda *a, **k: SimpleNamespace(actual=lambda *a: {}))
+filedialog = SimpleNamespace(next_path=None)
+
+
+def askopenfilename(**kw):
+    return filedialog.next_path

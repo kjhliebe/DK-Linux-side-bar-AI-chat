@@ -1,0 +1,21 @@
+Package: ai-bar
+Version: @VERSION@
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3, python3-tk
+Maintainer: Jeonghoon Kim <kjhliebe@gmail.com>
+Installed-Size: @INSTALLED_SIZE@
+Homepage: https://github.com/kjhliebe/DK-Linux-side-bar-AI-chat
+Description: ultra-light AI sidebar for Linux with shell control
+ A single-file tkinter app that docks a dark chat sidebar to the right edge
+ of the screen. It talks to a local Ollama server (default), any
+ OpenAI-compatible endpoint (OpenAI, Groq, OpenRouter, Gemini), or the
+ Anthropic Claude API. The model can propose shell commands in fenced bash
+ blocks; the app runs them, shows stdout/stderr, and feeds the result back
+ for a short follow-up. Prompt overhead stays near 130 tokens so small
+ 0.5B-3B CPU models remain responsive.
+ .
+ Features: model list from /api/tags or /api/models, streaming output,
+ photo and file attachments, always-on-top toggle, automatic or click-to-run
+ command execution (max 3 chained), config stored with 0600 permissions.

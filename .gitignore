@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+
+# 빌드 산출물(스테이징 디렉터리만 무시, 완성된 .deb 은 커밋한다)
+build/
+packaging/build/
+
+# 편집기/OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# 개인 설정·키 (절대 커밋하지 않음)
+config.json
+*.key
+.env

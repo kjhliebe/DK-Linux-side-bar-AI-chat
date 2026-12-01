@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=AI Bar
+Name[ko]=AI 사이드바
+GenericName=AI Sidebar
+GenericName[ko]=AI 사이드바
+Comment=Lightweight right-side AI chat that can run Linux commands (Ollama, OpenAI-compatible, Claude)
+Comment[ko]=리눅스 명령 실행이 가능한 오른쪽 세로 AI 채팅 바 (Ollama·OpenAI 호환·Claude)
+Exec=ai-bar
+TryExec=ai-bar
+Icon=ai-bar
+Terminal=false
+Categories=Utility;Development;
+Keywords=AI;Ollama;LLM;Chat;Shell;Sidebar;Claude;OpenAI;
+Keywords[ko]=인공지능;올라마;채팅;사이드바;터미널;
+StartupNotify=false
+StartupWMClass=AI Bar
