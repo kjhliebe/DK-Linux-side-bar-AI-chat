@@ -16,6 +16,9 @@ ai_bar.py — 리눅스 미니PC용 초경량 AI 사이드바 (tkinter + Ollama)
     (자동 실행 OFF면 ▶ 실행 버튼, 연속 자동 실행은 최대 3회)
   * ⚙ 설정에서 /api/tags 로 로컬 모델 목록 자동 로드
   * 📎 사진/파일 첨부 (이미지는 images 배열로, 문서는 내용 일부를 프롬프트에)
+  * 🖥️ 화면 제어(GUI) — 켜면 짧은 안내 3줄만 프롬프트에 추가, AI가 [SCREENSHOT] 으로
+    화면 캡처를 요청하면 scrot 등 설치된 도구로 찍어 다음 턴에 images 로 첨부한다.
+    (꺼져 있으면 기존 ≈130토큰 프롬프트 그대로 → 소형 모델 속도 유지)
   * 맨 아래 아주 작은 상태 바에서 모델 확인 + ▾ 로 즉시 모델 변경
 """
 
@@ -27,8 +30,10 @@ import json
 import os
 import queue
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -37,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 APP_NAME = "ai-bar"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 
 # tkinter 는 GUI 실행 시점에만 로드한다(헤드리스 로직 테스트를 위해).
@@ -85,6 +90,8 @@ DEFAULT_CONFIG = {
     "anthropic_base_url": DEFAULT_ANTHROPIC_BASE,
     "anthropic_key": "",
     "auto_exec": False,        # 확인 없이 바로 셸 실행
+    "gui_control": False,      # 🖥️ 화면 제어(GUI) — 스크린샷 + xdotool/wmctrl 안내
+    "max_screenshots": 2,      # 한 번의 요청에서 자동 화면 캡처 최대 횟수
     "always_on_top": True,     # 항상 위
     "borderless": True,        # 제목표시줄 없는 바 형태 (상단바를 끌어 이동)
     "width": 380,
@@ -111,6 +118,40 @@ SYSTEM_PROMPT = (
     "4) 명령 실행 결과를 받으면 다음 명령 또는 1문장 요약만 한다.\n"
     "5) 모르면 추측하지 말고 확인용 명령을 쓴다."
 )
+
+# 🖥️ 화면 제어가 켜졌을 때만 덧붙이는 안내(3줄). 꺼져 있으면 SYSTEM_PROMPT 그대로.
+GUI_PROMPT_EXTRA = (
+    "6) 화면 제어 ON, 해상도 {size}. 지금 화면을 봐야 하면 답에 [SCREENSHOT] 만 쓴다(턴당 {max_shots}회).\n"
+    "7) 클릭·입력·창은 ```bash 에 xdotool/wmctrl: xdotool mousemove X Y click 1 · xdotool type '글' · xdotool key Return · wmctrl -a '창제목'.\n"
+    "8) 조작 전 [SCREENSHOT] 으로 좌표를 확인하고, 결제·삭제·전송은 먼저 묻는다."
+)
+
+# 화면 캡처 도구(설치된 것 자동 탐지, 앞에서부터 시도). {path} 는 출력 PNG 경로.
+CAPTURE_TOOLS = (
+    ("scrot", ("scrot", "-o", "{path}")),
+    ("gnome-screenshot", ("gnome-screenshot", "-f", "{path}")),
+    ("import", ("import", "-window", "root", "{path}")),
+    ("grim", ("grim", "{path}")),
+    ("spectacle", ("spectacle", "-b", "-n", "-o", "{path}")),
+    ("maim", ("maim", "{path}")),
+    ("xfce4-screenshooter", ("xfce4-screenshooter", "-f", "-s", "{path}")),
+)
+GUI_TOOLS = ("xdotool", "wmctrl")
+CAPTURE_INSTALL_HINT = "화면 캡처 도구가 없습니다. `sudo apt install scrot` (또는 gnome-screenshot / imagemagick) 후 다시 시도하세요."
+GUI_TOOLS_INSTALL_HINT = "마우스·키보드 제어 도구가 없습니다. `sudo apt install xdotool wmctrl`"
+
+# 화면을 실제로 볼 수 있는(비전) 모델인지 알아보는 힌트. True/False/None(모르겠음).
+VISION_MODEL_HINTS = (
+    "llava", "bakllava", "gemma3", "qwen2.5vl", "qwen2.5-vl", "qwen2-vl", "minicpm-v",
+    "moondream", "llama3.2-vision", "llama3.2:11b", "pixtral", "internvl",
+    "gpt-4o", "gpt-4.1", "gpt-5", "claude-3", "claude-sonnet", "claude-opus", "gemini",
+)
+TEXT_MODEL_HINTS = (
+    "qwen2.5-coder", "qwen2.5:0.5b", "qwen2.5:1.5b", "qwen2.5:3b", "qwen3:0.6b",
+    "llama3.2:1b", "llama3.2:3b", "deepseek", "phi", "tinyllama", "mistral", "codellama",
+)
+SCREENSHOT_TAG = "[SCREENSHOT]"
+_SCREENSHOT_RE = re.compile(r"\[\s*SCREENSHOT\s*\]", re.IGNORECASE)
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 SHELL_LANGS = {"", "bash", "sh", "shell", "zsh", "console", "cmd", "term", "terminal", "commands"}
@@ -169,7 +210,27 @@ def normalize_config(cfg: dict) -> dict:
     cfg["openai_key"] = str(cfg.get("openai_key") or "").strip()
     cfg["anthropic_key"] = str(cfg.get("anthropic_key") or "").strip()
     cfg["models"] = {p: str(models.get(p) or DEFAULT_CONFIG["models"].get(p, "")) for p in PROVIDERS}
+    cfg["gui_control"] = as_bool(cfg.get("gui_control"))
+    try:
+        cfg["max_screenshots"] = max(0, int(cfg.get("max_screenshots", 2)))
+    except (TypeError, ValueError):
+        cfg["max_screenshots"] = 2
     return cfg
+
+
+def as_bool(value, default: bool = False) -> bool:
+    """설정 파일의 true/"true"/1 등을 안전하게 불린으로 바꾼다."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("1", "true", "yes", "on", "y"):
+            return True
+        if text in ("0", "false", "no", "off", "n", ""):
+            return False
+    return default
 
 
 def active_model(cfg: dict) -> str:
@@ -420,6 +481,72 @@ def build_user_message(text: str, attachments=None, max_text_chars: int = 2000):
 def build_options(num_ctx: int = 2048, num_predict: int = 400) -> dict:
     opts = {"temperature": 0.2, "num_ctx": int(num_ctx), "num_predict": int(num_predict)}
     return opts
+
+
+# --- 시스템 프롬프트 분기 (GUI 제어 ON/OFF) -------------------------------
+def screen_size_text(size=None) -> str:
+    try:
+        return f"{int(size[0])}x{int(size[1])}"
+    except Exception:
+        return "알 수 없음"
+
+
+def build_system_prompt(gui_control: bool = False, screen_size=None, max_screenshots: int = 2) -> str:
+    """GUI 제어 OFF → 기존 130토큰 프롬프트 그대로(속도 유지). ON → 짧은 안내 3줄만 추가."""
+    if not gui_control:
+        return SYSTEM_PROMPT
+    try:
+        shots = max(1, int(max_screenshots))
+    except Exception:
+        shots = 2
+    return SYSTEM_PROMPT + "\n" + GUI_PROMPT_EXTRA.format(
+        size=screen_size_text(screen_size), max_shots=shots
+    )
+
+
+def wants_screenshot(text: str) -> bool:
+    """모델 응답에 [SCREENSHOT] 요청이 들어 있는지."""
+    return bool(text and _SCREENSHOT_RE.search(text))
+
+
+def count_screenshot_requests(text: str) -> int:
+    if not text:
+        return 0
+    return len(_SCREENSHOT_RE.findall(text))
+
+
+def strip_screenshot_tags(text: str) -> str:
+    """표시용: [SCREENSHOT] 태그를 빈 문자열로 바꾸고 앞뒤 공백을 정리한다."""
+    return _SCREENSHOT_RE.sub("", text or "").strip()
+
+
+def looks_like_vision_model(name: str):
+    """비전 모델 여부 추정 — True(볼 수 있음) / False(못 봄) / None(모름). 안내 문구용."""
+    text = (name or "").strip().lower()
+    if not text:
+        return None
+    if any(hint in text for hint in VISION_MODEL_HINTS):
+        return True
+    if any(hint in text for hint in TEXT_MODEL_HINTS):
+        return False
+    return None
+
+
+def gui_tool_status(which=None) -> dict:
+    """설치된 캡처 도구와 xdotool/wmctrl 유무. 테스트에서는 which 를 바꿔 넣는다."""
+    finder = which or shutil.which
+
+    def has(name: str) -> bool:
+        try:
+            return bool(finder(name))
+        except Exception:
+            return False
+
+    return {
+        "capture": [name for name, _ in CAPTURE_TOOLS if has(name)],
+        "xdotool": has("xdotool"),
+        "wmctrl": has("wmctrl"),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -875,17 +1002,98 @@ def _as_text(value) -> str:
 
 
 # ---------------------------------------------------------------------------
+# 화면 캡처 (scrot / gnome-screenshot / import / grim … 자동 탐지)
+# ---------------------------------------------------------------------------
+class ScreenCapture:
+    """설치된 캡처 도구를 탐지해 현재 화면을 PNG 로 찍는다. GUI·tkinter 없이 동작한다."""
+
+    def __init__(self, runner=None, which=None, out_dir=None, timeout: float = 20.0):
+        self._runner = runner          # 테스트 주입용: cmd(list) -> (code, stderr)
+        self._which = which            # 테스트 주입용: name -> 경로 또는 None
+        self._out_dir = Path(out_dir) if out_dir else (Path(tempfile.gettempdir()) / "ai-bar")
+        self.timeout = float(timeout)
+
+    def tools(self) -> list[str]:
+        return gui_tool_status(self._which)["capture"]
+
+    def command_for(self, tool: str, path: str) -> list[str]:
+        for name, template in CAPTURE_TOOLS:
+            if name == tool:
+                return [part.replace("{path}", path) for part in template]
+        raise ValueError(f"알 수 없는 캡처 도구: {tool}")
+
+    def _run(self, cmd: list[str]):
+        if self._runner is not None:
+            return self._runner(cmd)
+        env = dict(os.environ)
+        if not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY"):
+            env["DISPLAY"] = ":0"
+        try:
+            proc = subprocess.run(
+                cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=self.timeout, env=env,
+            )
+            message = (proc.stderr or proc.stdout or "").strip()
+            return int(proc.returncode), message
+        except FileNotFoundError as exc:
+            return 127, str(exc)
+        except subprocess.TimeoutExpired:
+            return -1, f"화면 캡처 시간 초과({self.timeout:.0f}초)"
+        except Exception as exc:
+            return -1, f"{type(exc).__name__}: {exc}"
+
+    def capture(self, path: str = None) -> dict:
+        """{'ok': True, 'path', 'tool', 'bytes', 'b64'} 또는 {'ok': False, 'error', 'hint'}"""
+        tools = self.tools()
+        if not tools:
+            return {"ok": False, "error": "사용할 수 있는 화면 캡처 도구가 없습니다.", "hint": CAPTURE_INSTALL_HINT}
+        if not path:
+            try:
+                self._out_dir.mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            path = str(self._out_dir / f"screen-{stamp}-{os.getpid()}.png")
+        errors = []
+        for tool in tools:
+            try:
+                if os.path.exists(path):
+                    os.unlink(path)
+            except OSError:
+                pass
+            try:
+                code, message = self._run(self.command_for(tool, path))
+            except Exception as exc:
+                errors.append(f"{tool}: {exc}")
+                continue
+            if code == 0 and os.path.isfile(path) and os.path.getsize(path) > 0:
+                try:
+                    raw = Path(path).read_bytes()
+                except OSError as exc:
+                    errors.append(f"{tool}: {exc}")
+                    continue
+                return {
+                    "ok": True, "path": path, "tool": tool, "bytes": len(raw),
+                    "b64": base64.b64encode(raw).decode("ascii"),
+                }
+            errors.append(f"{tool}: {message or f'exit {code}'}")
+        return {"ok": False, "error": "; ".join(errors) or "화면 캡처 실패", "hint": CAPTURE_INSTALL_HINT}
+
+
+# ---------------------------------------------------------------------------
 # 대화 세션 (프롬프트 조립 + 명령 실행 루프) — tkinter 없음
 # ---------------------------------------------------------------------------
 class Session:
     """이벤트 제너레이터로 GUI와 분리된 대화/명령 실행 루프.
 
-    이벤트: user, delta, done, pending, exec_start, exec_done, limit, error, cancelled
+    이벤트: user, delta, done, pending, exec_start, exec_done, limit, error, cancelled,
+            note, screenshot_start, screenshot_done, screenshot_failed, screenshot_limit
     """
 
     def __init__(self, client, runner, model: str = "", auto_exec: bool = False,
                  max_runs: int = 3, history_limit: int = 8, options: dict = None,
-                 max_text_chars: int = 2000):
+                 max_text_chars: int = 2000, gui_control: bool = False, screen_size=None,
+                 capture=None, max_screenshots: int = 2):
         self.client = client
         self.runner = runner
         self.model = model if model is not None else ""
@@ -894,6 +1102,10 @@ class Session:
         self.history_limit = max(2, int(history_limit or 8))
         self.options = dict(options or {})
         self.max_text_chars = int(max_text_chars or 2000)
+        self.gui_control = bool(gui_control)
+        self.screen_size = screen_size
+        self.capture = capture
+        self.max_screenshots = max(0, int(max_screenshots if max_screenshots is not None else 2))
         self.messages: list[dict] = []
 
     # --- 대화 기록 ---------------------------------------------------------
@@ -918,6 +1130,22 @@ class Session:
         })
         self._trim()
 
+    def append_screenshot(self, shot: dict = None, error: str = "", hint: str = ""):
+        """[SCREENSHOT] 요청 결과를 모델의 다음 턴에 넣는다(성공: images 배열, 실패: 텍스트 안내)."""
+        if shot and shot.get("b64"):
+            self.messages.append({
+                "role": "user",
+                "content": "[화면 캡처] 방금 찍은 현재 화면이다. 화면을 보고 다음 클릭/입력을 정해라.",
+                "images": [shot["b64"]],
+            })
+        else:
+            body = f"[화면 캡처 실패] {error or '이유 없음'}"
+            if hint:
+                body += "\n" + hint
+            body += "\n화면 없이 확인할 수 있는 방법을 쓰거나 사용자에게 물어라."
+            self.messages.append({"role": "user", "content": body})
+        self._trim()
+
     def _trim(self):
         limit = max(2, self.history_limit)
         if len(self.messages) > limit:
@@ -936,13 +1164,18 @@ class Session:
                 if not item.get("content"):
                     item["content"] = "(이미지 생략)"
             msgs.append(item)
-        return [{"role": "system", "content": SYSTEM_PROMPT}] + msgs
+        return [{"role": "system", "content": self.system_prompt()}] + msgs
+
+    def system_prompt(self) -> str:
+        """GUI 제어가 꺼져 있으면 초경량 프롬프트 그대로, 켜졌을 때만 짧은 안내를 더한다."""
+        return build_system_prompt(self.gui_control, self.screen_size, self.max_screenshots)
 
     # --- 실행 흐름 ---------------------------------------------------------
     def run_turn(self, content: str, cancel=None, images=None, display=None):
         self.append_user(content, images=images)
         yield {"type": "user", "text": display if display is not None else content}
-        yield from self._converse(cancel, allow_exec=self.auto_exec, runs_left=self.max_runs)
+        yield from self._converse(cancel, allow_exec=self.auto_exec, runs_left=self.max_runs,
+                                  shots_left=self.max_screenshots)
 
     def run_command(self, command: str, cancel=None):
         """사용자가 ▶ 실행 버튼을 누른 경우: 실행 후 모델에 결과를 보내 요약만 받는다."""
@@ -953,9 +1186,9 @@ class Session:
         result = self.runner.run(command)
         yield {"type": "exec_done", "command": command, "result": result}
         self.append_result(command, result)
-        yield from self._converse(cancel, allow_exec=False, runs_left=0)
+        yield from self._converse(cancel, allow_exec=False, runs_left=0, shots_left=self.max_screenshots)
 
-    def _converse(self, cancel, allow_exec: bool, runs_left: int):
+    def _converse(self, cancel, allow_exec: bool, runs_left: int, shots_left: int = 0):
         while True:
             if cancel is not None and cancel.is_set():
                 yield {"type": "cancelled"}
@@ -999,24 +1232,57 @@ class Session:
             yield {"type": "done", "text": full}
 
             commands = extract_commands(full)
-            if not commands:
-                return
-            if not allow_exec:
-                yield {"type": "pending", "commands": commands}
-                return
-            while commands:
-                if cancel is not None and cancel.is_set():
-                    yield {"type": "cancelled"}
+            executed_command = False
+            if commands:
+                if not allow_exec:
+                    yield {"type": "pending", "commands": commands}
                     return
-                if runs_left <= 0:
-                    yield {"type": "limit", "commands": commands}
-                    return
-                command = commands.pop(0)
-                runs_left -= 1
-                yield {"type": "exec_start", "command": command}
-                result = self.runner.run(command)
-                yield {"type": "exec_done", "command": command, "result": result}
-                self.append_result(command, result)
+                while commands:
+                    if cancel is not None and cancel.is_set():
+                        yield {"type": "cancelled"}
+                        return
+                    if runs_left <= 0:
+                        yield {"type": "limit", "commands": commands}
+                        return
+                    command = commands.pop(0)
+                    runs_left -= 1
+                    executed_command = True
+                    yield {"type": "exec_start", "command": command}
+                    result = self.runner.run(command)
+                    yield {"type": "exec_done", "command": command, "result": result}
+                    self.append_result(command, result)
+
+            # --- GUI 화면 제어: [SCREENSHOT] 요청 → 캡처해 다음 턴에 images 로 첨부 ---
+            if not wants_screenshot(full):
+                if executed_command:
+                    continue  # 실행 결과를 모델에 보내 다음 턴(요약)을 받는다
+                return
+            if not self.gui_control:
+                yield {"type": "note", "text": "화면 제어가 꺼져 있어 [SCREENSHOT] 을 무시했습니다. 상단 🖥️ 를 켜면 AI가 화면을 볼 수 있습니다."}
+                return
+            if self.capture is None:
+                yield {"type": "screenshot_failed", "text": "화면 캡처가 준비되지 않았습니다.", "hint": CAPTURE_INSTALL_HINT}
+                return
+            if shots_left <= 0:
+                yield {"type": "screenshot_limit", "text": "화면 캡처 한도에 도달했습니다."}
+                return
+            if cancel is not None and cancel.is_set():
+                yield {"type": "cancelled"}
+                return
+            yield {"type": "screenshot_start"}
+            shot = self.capture.capture()
+            shots_left -= 1
+            if cancel is not None and cancel.is_set():
+                yield {"type": "cancelled"}
+                return
+            if shot.get("ok"):
+                yield {"type": "screenshot_done", "path": shot.get("path"), "tool": shot.get("tool")}
+                self.append_screenshot(shot)
+            else:
+                hint = shot.get("hint") or CAPTURE_INSTALL_HINT
+                yield {"type": "screenshot_failed", "text": shot.get("error") or "알 수 없는 오류", "hint": hint}
+                self.append_screenshot(None, error=shot.get("error") or "", hint=hint)
+            continue  # 캡처 이미지/실패 안내를 모델에 보내 다음 턴을 받는다
 
 
 # ---------------------------------------------------------------------------
@@ -1046,6 +1312,8 @@ class AIBarApp:
         self.cfg = normalize_config(self.cfg)
         self.backend = make_backend(self.cfg)
         self.runner = ShellRunner(timeout=float(self.cfg.get("command_timeout", 120)))
+        self.capture = ScreenCapture()
+        self.screen_size = None
         self.session = Session(
             self.backend, self.runner,
             model=active_model(self.cfg),
@@ -1054,6 +1322,10 @@ class AIBarApp:
             history_limit=int(self.cfg.get("history_limit", 8)),
             options=build_options(int(self.cfg.get("num_ctx", 2048)), int(self.cfg.get("num_predict", 400))),
             max_text_chars=int(self.cfg.get("max_attach_chars", 2000)),
+            gui_control=bool(self.cfg.get("gui_control")),
+            screen_size=None,
+            capture=self.capture,
+            max_screenshots=int(self.cfg.get("max_screenshots", 2)),
         )
         self.events: queue.Queue = queue.Queue()
         self.cancel = threading.Event()
@@ -1110,6 +1382,16 @@ class AIBarApp:
         )
         self.top_check.pack(side="right", padx=(0, 2))
 
+        # 🖥️ 화면 제어(GUI) 빠른 토글 — 켜면 프롬프트에 스크린샷·xdotool 안내가 붙는다
+        self.gui_var = tk.BooleanVar(value=bool(self.cfg.get("gui_control")))
+        self.gui_check = tk.Checkbutton(
+            top, text="🖥️", variable=self.gui_var, command=self._toggle_gui_control,
+            bg=PANEL, fg=(ACCENT if self.cfg.get("gui_control") else MUTED),
+            selectcolor=PANEL, activebackground=PANEL, activeforeground=FG,
+            bd=0, highlightthickness=0, font=self.font_small,
+        )
+        self.gui_check.pack(side="right", padx=(0, 2))
+
         self.model_label = tk.Label(
             top, text="", bg=PANEL, fg=FG, font=self.font_ui, anchor="w", padx=0
         )
@@ -1157,6 +1439,12 @@ class AIBarApp:
             padx=6, cursor="hand2", highlightthickness=0, font=self.font_ui,
         )
         self.attach_btn.pack(side="left")
+        self.shot_btn = tk.Button(
+            row, text="📷", command=self._on_screenshot, bg=PANEL, fg=FG,
+            activebackground=PANEL, activeforeground=ACCENT, relief="flat", bd=0,
+            padx=4, cursor="hand2", highlightthickness=0, font=self.font_ui,
+        )
+        self.shot_btn.pack(side="left", padx=(2, 0))
         self.status_label = tk.Label(
             row, text="대기", bg=PANEL, fg=MUTED, font=self.font_small, anchor="w"
         )
@@ -1231,6 +1519,11 @@ class AIBarApp:
                 pass
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
+        try:
+            self.screen_size = (int(sw), int(sh))
+        except Exception:
+            self.screen_size = None
+        self.session.screen_size = self.screen_size
         self.root.geometry(f"{width}x{sh}+{max(0, sw - width)}+0")
         self._apply_topmost()
         try:
@@ -1246,7 +1539,8 @@ class AIBarApp:
         self._append("\n🤖 AI Bar\n", "note")
         self._append(
             "오른쪽 바 채팅으로 리눅스를 조작합니다. ⚙ 설정에서 백엔드(Ollama/OpenAI 호환/Claude)와 모델을 고르세요.\n"
-            "Enter 전송 · Shift+Enter 줄바꿈 · 📎 사진/파일 첨부 · 맨 아래 ▾ 로 모델 즉시 변경\n"
+            "Enter 전송 · Shift+Enter 줄바꿈 · 📎 사진/파일 첨부 · 📷 현재 화면 캡처 첨부 · 맨 아래 ▾ 로 모델 즉시 변경\n"
+            "🖥️ 화면 제어를 켜면 AI가 [SCREENSHOT]으로 화면을 보고 xdotool/wmctrl 로 클릭·입력할 수 있습니다.\n"
             "예) \"디스크 용량 확인해줘\"  \"10MB 넘는 파일 찾아줘\"  \"이 폴더 최근 커밋 보여줘\"\n",
             "note",
         )
@@ -1454,6 +1748,39 @@ class AIBarApp:
         self._apply_topmost()
         save_config(self.cfg)
 
+    # --- 🖥️ 화면 제어(GUI) ---------------------------------------------
+    def _toggle_gui_control(self):
+        on = bool(self.gui_var.get())
+        self.cfg["gui_control"] = on
+        self.session.gui_control = on
+        self.session.max_screenshots = max(0, int(self.cfg.get("max_screenshots", 2)))
+        self.session.capture = self.capture
+        self._refresh_gui_controls()
+        save_config(self.cfg)
+        if not on:
+            self._append("\n🖥️ 화면 제어 OFF — 초경량 프롬프트(≈130토큰)로 돌아갑니다.\n", "note")
+            return
+        lines = ["🖥️ 화면 제어 ON — 프롬프트에 [SCREENSHOT]·xdotool/wmctrl 안내 3줄을 더했습니다."]
+        status = gui_tool_status()
+        if not status["capture"]:
+            lines.append("· 캡처 도구 없음: " + CAPTURE_INSTALL_HINT)
+        else:
+            lines.append("· 캡처 도구: " + ", ".join(status["capture"]))
+        missing = [name for name in GUI_TOOLS if not status.get(name)]
+        if missing:
+            lines.append(f"· 제어 도구 없음({', '.join(missing)}): " + GUI_TOOLS_INSTALL_HINT)
+        if looks_like_vision_model(self.session.model) is False:
+            lines.append(f"· 현재 모델({self.session.model})은 화면을 볼 수 없습니다. llava·gemma3·qwen2.5vl 같은 비전 모델로 바꾸세요.")
+        self._append("\n" + "\n".join(lines) + "\n", "note")
+
+    def _refresh_gui_controls(self):
+        on = bool(self.cfg.get("gui_control"))
+        try:
+            self.gui_var.set(on)
+            self.gui_check.configure(fg=ACCENT if on else MUTED)
+        except Exception:
+            pass
+
     # --- 첨부 ------------------------------------------------------------
     def _on_attach(self):
         if len(self.attachments) >= MAX_ATTACHMENTS:
@@ -1490,6 +1817,32 @@ class AIBarApp:
         except IndexError:
             pass
         self._render_chips()
+
+    def _on_screenshot(self):
+        """📷 — 현재 화면을 찍어 바로 첨부한다(사용자 원클릭)."""
+        if len(self.attachments) >= MAX_ATTACHMENTS:
+            self._append(f"\n첨부는 최대 {MAX_ATTACHMENTS}개까지 가능합니다.\n", "note")
+            return
+        self._set_status("📷 화면 캡처 중…")
+        shot = self.capture.capture()
+        if not shot.get("ok"):
+            self._append(f"\n📷 화면 캡처 실패: {shot.get('error')}\n{shot.get('hint') or CAPTURE_INSTALL_HINT}\n", "err")
+            self._set_status("대기")
+            return
+        try:
+            att = load_attachment(shot["path"], int(self.cfg.get("max_attach_chars", 2000)))
+        except Exception as exc:
+            self._append(f"\n📷 캡처한 파일을 읽을 수 없습니다: {exc}\n", "err")
+            self._set_status("대기")
+            return
+        if any(a.get("path") == att.get("path") for a in self.attachments):
+            self._append("\n이미 첨부된 화면입니다.\n", "note")
+            self._set_status("대기")
+            return
+        self.attachments.append(att)
+        self._render_chips()
+        self._set_status("📷 첨부됨")
+        self._append(f"\n📷 현재 화면을 첨부했습니다 ({shot.get('tool')}, {human_size(shot.get('bytes', 0))})\n", "note")
 
     def _render_chips(self):
         try:
@@ -1640,6 +1993,28 @@ class AIBarApp:
             for command in event.get("commands") or []:
                 self._add_run_row(command)
             self._set_status("대기")
+        elif kind == "note":
+            self._append(f"\n{event.get('text', '')}\n", "note")
+            self._set_status("대기")
+        elif kind == "screenshot_start":
+            self._append("\n📷 화면 캡처 중…\n", "note")
+            self._set_status("화면 캡처 중…")
+        elif kind == "screenshot_done":
+            self._append(f"\n📷 화면을 모델에 전달했습니다 ({event.get('tool') or 'capture'})\n", "note")
+            self._set_status("생성 중…")
+        elif kind == "screenshot_failed":
+            hint = event.get("hint") or ""
+            text = f"\n📷 화면 캡처 실패: {event.get('text', '')}"
+            if hint:
+                text += "\n" + hint
+            self._append(text + "\n", "err")
+            self._set_status("생성 중…")
+        elif kind == "screenshot_limit":
+            self._append(
+                f"\n📷 화면 캡처 한도(턴당 {self.session.max_screenshots}회)에 도달했습니다.\n",
+                "note",
+            )
+            self._set_status("대기")
         elif kind == "error":
             self._ai_open = False
             self._append(f"\n⚠ {event.get('text', '')}\n", "err")
@@ -1723,7 +2098,12 @@ class AIBarApp:
         self.session.history_limit = max(2, int(self.cfg.get("history_limit", 8)))
         self.session.options = build_options(int(self.cfg.get("num_ctx", 2048)), int(self.cfg.get("num_predict", 400)))
         self.session.max_text_chars = int(self.cfg.get("max_attach_chars", 2000))
+        self.session.gui_control = bool(self.cfg.get("gui_control"))
+        self.session.max_screenshots = max(0, int(self.cfg.get("max_screenshots", 2)))
+        self.session.capture = self.capture
+        self.session.screen_size = self.screen_size
         self._apply_topmost()
+        self._refresh_gui_controls()
         self._update_model_labels()
         self.model_cache = []
         save_config(self.cfg)
@@ -1741,7 +2121,7 @@ class SettingsDialog:
             self.win.attributes("-topmost", True)
         except Exception:
             pass
-        width, height = 380, 520
+        width, height = 380, 560
         try:
             sw = app.root.winfo_screenwidth()
             x = max(0, sw - int(app.cfg.get("width", 380)) - width - 8)
@@ -1761,6 +2141,7 @@ class SettingsDialog:
         self.anthropic_key_var = tk.StringVar(value=str(cfg.get("anthropic_key") or ""))
         self.model_var = tk.StringVar(value=active_model(cfg))
         self.auto_var = tk.BooleanVar(value=bool(cfg.get("auto_exec")))
+        self.gui_var = tk.BooleanVar(value=bool(cfg.get("gui_control")))
         self.top_var = tk.BooleanVar(value=bool(cfg.get("always_on_top", True)))
         self.runs_var = tk.StringVar(value=str(cfg.get("max_auto_runs", 3)))
         self.ctx_var = tk.StringVar(value=str(cfg.get("num_ctx", 2048)))
@@ -1798,6 +2179,22 @@ class SettingsDialog:
         tk.Checkbutton(self.win, text="자동 실행 (확인 없이 바로 셸 실행)", variable=self.auto_var,
                        bg=BG, fg=FG, selectcolor=PANEL, activebackground=BG, activeforeground=FG,
                        highlightthickness=0, font=app.font_small).pack(anchor="w", **pad)
+        self.gui_check = tk.Checkbutton(
+            self.win, text="🖥️ 화면 제어(GUI) — 스크린샷 · xdotool/wmctrl", variable=self.gui_var,
+            bg=BG, fg=FG, selectcolor=PANEL, activebackground=BG, activeforeground=FG,
+            highlightthickness=0, font=app.font_small,
+        )
+        self.gui_check.pack(anchor="w", **pad)
+        tools = gui_tool_status()
+        capture_text = ", ".join(tools["capture"]) or "없음"
+        self.gui_hint = tk.Label(
+            self.win,
+            text=(f"캡처: {capture_text} · xdotool {'✔' if tools['xdotool'] else '✘'}"
+                  f" · wmctrl {'✔' if tools['wmctrl'] else '✘'}\n"
+                  "없으면: sudo apt install xdotool scrot wmctrl"),
+            bg=BG, fg=MUTED, font=app.font_tiny, anchor="w", justify="left",
+        )
+        self.gui_hint.pack(fill="x", **pad)
         tk.Checkbutton(self.win, text="항상 위", variable=self.top_var, bg=BG, fg=FG,
                        selectcolor=PANEL, activebackground=BG, activeforeground=FG,
                        highlightthickness=0, font=app.font_small).pack(anchor="w", **pad)
@@ -1993,6 +2390,7 @@ class SettingsDialog:
             "anthropic_base_url": (self.anthropic_url_var.get() or DEFAULT_ANTHROPIC_BASE).strip(),
             "anthropic_key": (self.anthropic_key_var.get() or "").strip(),
             "auto_exec": bool(self.auto_var.get()),
+            "gui_control": bool(self.gui_var.get()),
             "always_on_top": bool(self.top_var.get()),
             "max_auto_runs": runs,
             "num_ctx": ctx,

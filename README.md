@@ -7,11 +7,13 @@
 - **명령 실행**: AI가 ```` ```bash ```` 블록으로 낸 명령을 실행하고 결과(stdout/stderr)를 다시 모델에 전달
 - **저사양 최적화**: 시스템 프롬프트 약 130토큰, 스트리밍 표시 → i5-8250U 같은 CPU에서도 0.5B~3B 모델이 빠릿하게
 - **사진·파일 첨부**: 📎 로 이미지/텍스트 파일을 붙이고 입력창 위 칩으로 확인·제거
+- **화면 제어**(선택, 🖥️): 켜면 AI가 `[SCREENSHOT]` 으로 화면을 요청해 보고, `xdotool`/`wmctrl` 로 클릭·입력. 꺼 두면 프롬프트가 그대로 가벼움
+- **📷 화면 캡처 버튼**: 지금 화면을 한 번 찍어 바로 첨부 (비전 모델에서 “이 화면 설명해줘”)
 - **하단 모델 바**: `🤖 ollama · qwen2.5-coder:1.5b` 처럼 아주 작게 표시, `▾` 로 즉시 모델/백엔드 교체
 
 ```
 ┌──────────────────────────────┐
-│ qwen2.5-coder:1.5b  항상위 ⚙ ＋ ✕ │
+│ qwen2.5-coder:1.5b  항상위 🖥️ ⚙ ＋ ✕│
 ├──────────────────────────────┤
 │ 🧑 디스크 용량 확인해줘         │
 │                              │
@@ -23,9 +25,9 @@
 │ ...                          │
 ├──────────────────────────────┤
 │ [입력창]                      │
-│ 📎  대기            ■중지 전송⏎│
+│ 📎 📷  대기            ■중지 전송⏎│
 ├──────────────────────────────┤
-│ 🤖 ollama · qwen2.5-coder:1.5b ▾  v1.0.0 │
+│ 🤖 ollama · qwen2.5-coder:1.5b ▾  v1.1.0 │
 └──────────────────────────────┘
 ```
 
@@ -36,10 +38,18 @@
 ### 방법 A — deb 패키지 (권장)
 
 ```bash
-sudo apt install ./ai-bar_1.0.0_all.deb
+sudo apt install ./ai-bar_1.1.0_all.deb
 ```
 
 `python3`, `python3-tk` 는 자동으로 함께 설치됩니다.
+화면 제어(🖥️)까지 쓰려면 아래 권장 패키지를 함께 설치하세요(없어도 앱은 정상 동작).
+
+```bash
+sudo apt install xdotool scrot wmctrl
+```
+
+(`xdotool`·`wmctrl` = 클릭·입력·창 제어, `scrot` = 화면 캡처. `scrot` 대신 `gnome-screenshot`,
+`imagemagick`(`import`), `grim`(Wayland), `maim`, `spectacle`, `xfce4-screenshooter` 가 있으면 자동으로 찾아 씁니다.)
 설치 후 **앱 메뉴에서 “AI 사이드바”** 를 누르거나, 터미널에서 `ai-bar` 를 실행하면 됩니다.
 
 패키지가 설치하는 것:
@@ -126,6 +136,7 @@ df -h
 | **OpenAI 호환** | Base URL(기본 `https://api.openai.com/v1`), API Key, 모델. `/v1/models` 로 목록 시도, 실패하면 모델명 직접 입력 |
 | **Anthropic** | Base URL(기본 `https://api.anthropic.com`), API Key, 모델(`claude-3-5-haiku-latest` 등) |
 | **자동 실행** | 확인 없이 바로 셸 실행 |
+| **🖥️ 화면 제어(GUI)** | AI가 `[SCREENSHOT]` 으로 화면을 요청할 수 있게 함. 켜면 프롬프트에 안내 3줄이 붙고, 아래에 감지된 캡처 도구·`xdotool`·`wmctrl` 유무가 표시됨 |
 | **항상 위** | 다른 창 위에 고정 (상단 체크박스와 동일) |
 | **연속 실행 / num_ctx / num_predict** | 자동 실행 최대 횟수, 문맥 길이, 응답 최대 토큰 (작을수록 빠름) |
 
@@ -162,6 +173,7 @@ df -h
 | 닫기 | 상단 `✕` |
 | 새 대화 | 상단 `＋` (대화 기록·첨부 초기화) |
 | 모델/백엔드 교체 | 하단 `▾` → 공급자 또는 모델 선택 |
+| 현재 화면 첨부 | 입력창 옆 📷 (또는 🖥️ 를 켜고 AI에게 “화면 보고 …”) |
 
 명령줄 옵션: `ai-bar --provider openai --model gpt-4o-mini --width 420`, `ai-bar --version`
 
@@ -178,7 +190,38 @@ df -h
 
 ---
 
-## 7. 왜 빠른가 (i5-8250U 최적화)
+## 7. 화면 제어 (🖥️) — 스크린샷 · 클릭·입력
+
+상단 **🖥️** 토글이나 ⚙ 의 “🖥️ 화면 제어(GUI)” 체크박스로 켭니다. 기본은 **OFF** 입니다.
+
+- **OFF (기본)**: 시스템 프롬프트가 기존 그대로(약 130토큰)입니다. 0.5B~3B 모델 속도를 위해 화면 관련 지시가 한 줄도 들어가지 않습니다.
+- **ON**: 프롬프트에 짧은 안내 3줄만 붙습니다(해상도, `[SCREENSHOT]`, `xdotool`/`wmctrl` 사용법, 결제·삭제·전송 전 확인).
+
+동작 흐름:
+
+1. AI가 화면을 봐야 하면 답에 `[SCREENSHOT]` 만 씁니다(예: “이미지를 보겠습니다. [SCREENSHOT]”).
+2. 앱이 자동으로 현재 화면을 찍어 **다음 턴에 이미지로 첨부**합니다 — 설치된 캡처 도구를 `scrot → gnome-screenshot → import → grim → spectacle → maim → xfce4-screenshooter` 순으로 자동 탐지합니다.
+3. 그 화면을 본 AI가 클릭·입력을 제안합니다.
+
+    AI: 버튼이 보입니다.
+    ```bash
+    xdotool mousemove 640 480 click 1
+    ```
+
+제한과 안전장치:
+
+- 한 번의 요청에서 자동 캡처는 **최대 2회**(`max_screenshots`, 설정 파일에서 조절), 자동 실행은 최대 3회.
+- 🖥️ 가 꺼져 있으면 `[SCREENSHOT]` 은 무시되고 채팅창에 안내가 뜹니다 — 캡처 도구가 없어도 오류 없이 동작합니다.
+- 캡처 도구가 없으면 `sudo apt install scrot` 안내, `xdotool`/`wmctrl` 이 없으면 해당 안내가 표시됩니다.
+- 결제·삭제·전송 같은 동작은 시스템 프롬프트가 “먼저 묻기”를 지시합니다(자동 실행 OFF 기본값과 함께 이중 안전).
+- **비전 모델이 필요합니다.** `llava`, `gemma3`, `qwen2.5vl`, `moondream`, `llama3.2-vision`, 또는 `gpt-4o-mini`·`claude-3-5-haiku` 같은 클라우드 모델. 텍스트 전용 모델을 고른 상태에서 🖥️ 를 켜면 채팅창이 “이 모델은 화면을 볼 수 없습니다”라고 알려줍니다.
+- Wayland 에서는 `grim` 이 가장 잘 동작합니다(`sudo apt install grim`). `xdotool` 은 X11 전용입니다.
+
+📷 **수동 캡처**: 🖥️ 를 켜지 않아도, 입력창 옆 📷 을 누르면 지금 화면을 한 장 찍어 첨부합니다(📎 와 같은 칩으로 표시, `✕` 로 제거). “이 화면 뭐가 문제야?”처럼 필요할 때만 쓰면 됩니다.
+
+---
+
+## 8. 왜 빠른가 (i5-8250U 최적화)
 
 | 항목 | 값 |
 |---|---|
@@ -188,12 +231,13 @@ df -h
 | 표시 | `/api/chat` `stream:true` → 글자 나오는 대로 즉시 표시 |
 | 모델 유지 | `keep_alive: 30m` (모델 재로딩 지연 방지) |
 | 이전 이미지 | 지난 턴의 이미지는 프롬프트에서 제거 |
+| 화면 제어 | 기본 OFF — 켰을 때만 안내 3줄, 캡처도 AI가 요청할 때만 |
 
 느리다면: 더 작은 모델(`qwen2.5-coder:0.5b`) → `num_ctx` 낮추기 → `history_limit` 줄이기 순으로 조정하세요.
 
 ---
 
-## 8. 문제 해결
+## 9. 문제 해결
 
 | 증상 | 해결 |
 |---|---|
@@ -204,35 +248,57 @@ df -h
 | `HTTP 401` | API 키 확인·재입력 |
 | `HTTP 429` | 무료 할당량/잔액 소진 — 다른 키나 로컬 모델로 전환 |
 | 사진을 못 읽음 | 비전 모델로 변경 |
+| 📷·`[SCREENSHOT]` 이 “캡처 도구가 없습니다” | `sudo apt install scrot` (Wayland는 `grim`) |
+| 클릭·입력이 안 됨 | `sudo apt install xdotool wmctrl` (X11 세션인지 확인) |
 | 창이 화면에 안 보임 | 다른 모니터 설정이면 `ai-bar --width 380` 재실행, 상단을 끌어 이동 |
 | (Wayland·일부 WM) 창이 오른쪽 끝에 안 붙거나 맨 위에 안 뜸 | 설정 파일에서 `"borderless": false` 로 두면 제목표시줄 있는 일반 창으로 뜨고, 위치는 직접 끌어 맞추면 됩니다 |
 | 한글이 네모로 보임 | `sudo apt install -y fonts-noto-cjk` |
 
 ---
 
-## 9. 개발 · 테스트
+## 10. 개발 · 테스트
 
 ```bash
 python3 -m py_compile ai_bar.py                 # 문법 검증
-python3 -m unittest discover -s tests -v        # 87개 테스트 (GUI 불필요)
+python3 -m unittest discover -s tests -v        # 126개 테스트 (GUI 불필요)
 ```
 
 - `tests/test_logic.py`: 명령 블록 파싱, `/api/tags`·`/v1/models` 파싱, 스트리밍, 자동 실행 한도(3회),
-  첨부 처리, 설정 0600 권한, Provider 변환(OpenAI content parts·Anthropic system/messages), GUI 스모크
+  첨부 처리, 설정 0600 권한, Provider 변환(OpenAI content parts·Anthropic system/messages),
+  화면 제어(프롬프트 분기, `[SCREENSHOT]` 캡처·첨부·턴당 한도, 캡처 도구 탐지·실패 처리), GUI 스모크
 - `tests/fake_tk.py`: 화면 없는 환경에서 tkinter 위젯을 대신하는 스텁 → 실제 GUI 코드를 그대로 구동해 검증
+  (📷 버튼 첨부, 🖥️ 토글·프롬프트 전환, `[SCREENSHOT]` 이벤트 렌더링, ⚙ 체크박스 저장까지)
 - 목 서버: 테스트가 `127.0.0.1` 에 Ollama/OpenAI/Anthropic 대역 HTTP 서버를 띄워 실제 요청·응답을 확인
 
 ### .deb 다시 만들기
 
 ```bash
-./packaging/build_deb.sh                 # ai-bar_1.0.0_all.deb 생성
-dpkg-deb --info    ai-bar_1.0.0_all.deb  # 메타데이터 확인
-dpkg-deb --contents ai-bar_1.0.0_all.deb # 포함 파일 확인
-VERSION=1.0.1 ./packaging/build_deb.sh   # 버전 올리기
+./packaging/build_deb.sh                 # ai-bar_1.1.0_all.deb 생성
+dpkg-deb --info    ai-bar_1.1.0_all.deb  # 메타데이터 확인 (Recommends: xdotool, scrot, wmctrl)
+dpkg-deb --contents ai-bar_1.1.0_all.deb # 포함 파일 확인
+VERSION=1.1.1 ./packaging/build_deb.sh   # 버전 올리기
 ```
 
 ---
 
-## 10. 라이선스
+## 11. 변경 이력
+
+### 1.1.0 — 화면 제어(GUI) 통합
+
+- 🖥️ **화면 제어 토글**(상단 · ⚙ 설정): 켜면 프롬프트에 안내 3줄만 추가, 끄면 기존 ≈130토큰 프롬프트 그대로
+- 📷 **수동 캡처 버튼**: 지금 화면을 찍어 바로 첨부
+- `[SCREENSHOT]` **자동 캡처·첨부**: AI가 화면을 요청하면 설치된 캡처 도구로 찍어 다음 턴에 이미지로 전달(턴당 최대 2회)
+- 캡처 도구·`xdotool`·`wmctrl` 자동 탐지와 설치 안내, 비전 모델 여부 힌트
+- `Recommends: xdotool, scrot, wmctrl` — `sudo apt install xdotool scrot wmctrl` 권장
+- GUI 스모크 테스트 10개 추가(총 126개)
+
+### 1.0.0 — 첫 공개
+
+- 오른쪽 세로 바 채팅, Ollama·OpenAI 호환·Claude 3백엔드, `bash` 블록 실행 + 결과 회신,
+  📎 첨부, 하단 모델 바, 설정 0600 보관
+
+---
+
+## 12. 라이선스
 
 MIT © 2026 Jeonghoon Kim — [LICENSE](LICENSE)

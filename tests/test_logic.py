@@ -4,6 +4,7 @@
 실행:  cd projects/linux-ai-bar && python3 -m unittest discover -s tests -v
 """
 
+import base64
 import json
 import os
 import stat
@@ -232,6 +233,25 @@ class FakeRunner:
         if self.delay:
             time.sleep(self.delay)
         return self.result
+
+
+class FakeCapture:
+    """ScreenCapture 대역 — 실제 화면 없이 성공/실패 응답만 돌려준다."""
+
+    def __init__(self, ok=True, path="/tmp/ai-bar-shot.png", tool="scrot", error="화면 캡처 도구를 실행할 수 없습니다."):
+        self.ok = ok
+        self.path = path
+        self.tool = tool
+        self.error = error
+        self.calls = 0
+        self.paths = []
+
+    def capture(self, path=None):
+        self.calls += 1
+        self.paths.append(path)
+        if self.ok:
+            return {"ok": True, "path": path or self.path, "tool": self.tool, "bytes": 3, "b64": "QUJD"}
+        return {"ok": False, "error": self.error, "hint": ai_bar.CAPTURE_INSTALL_HINT}
 
 
 # ---------------------------------------------------------------------------
@@ -818,6 +838,332 @@ class TestShellRunner(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # GUI 스모크 (가짜 tkinter)
 # ---------------------------------------------------------------------------
+class TestGuiPromptBranch(unittest.TestCase):
+    """🖥️ 화면 제어 토글에 따른 시스템 프롬프트 분기(핵심: OFF에서는 속도 유지)."""
+
+    def test_off_returns_original_prompt_untouched(self):
+        self.assertEqual(ai_bar.build_system_prompt(False), ai_bar.SYSTEM_PROMPT)
+        self.assertEqual(ai_bar.build_system_prompt(False, (1920, 1080), 3), ai_bar.SYSTEM_PROMPT)
+        self.assertLessEqual(ai_bar.estimate_tokens(ai_bar.build_system_prompt(False)), 150)
+
+    def test_on_adds_three_short_lines(self):
+        prompt = ai_bar.build_system_prompt(True, (1920, 1080), 2)
+        self.assertTrue(prompt.startswith(ai_bar.SYSTEM_PROMPT))
+        extra = prompt[len(ai_bar.SYSTEM_PROMPT):].strip().splitlines()
+        self.assertEqual(len(extra), 3)
+        self.assertIn("SCREENSHOT", prompt)
+        self.assertIn("1920x1080", prompt)
+        self.assertIn("xdotool", prompt)
+        self.assertIn("wmctrl", prompt)
+        self.assertLessEqual(ai_bar.estimate_tokens(prompt), 260)
+
+    def test_unknown_size_and_shot_count(self):
+        prompt = ai_bar.build_system_prompt(True)
+        self.assertIn("알 수 없음", prompt)
+        self.assertIn("턴당 2회", prompt)
+        self.assertIn("턴당 3회", ai_bar.build_system_prompt(True, (800, 600), 3))
+        self.assertIn("턴당 1회", ai_bar.build_system_prompt(True, (800, 600), 0))
+        self.assertIn("턴당 2회", ai_bar.build_system_prompt(True, (800, 600), "broken"))
+
+    def test_screen_size_text(self):
+        self.assertEqual(ai_bar.screen_size_text((1366, 768)), "1366x768")
+        self.assertEqual(ai_bar.screen_size_text([1920, 1080]), "1920x1080")
+        self.assertEqual(ai_bar.screen_size_text(None), "알 수 없음")
+        self.assertEqual(ai_bar.screen_size_text("bad"), "알 수 없음")
+
+
+class TestScreenshotTag(unittest.TestCase):
+    def test_detects_tag(self):
+        self.assertTrue(ai_bar.wants_screenshot("[SCREENSHOT]"))
+        self.assertTrue(ai_bar.wants_screenshot("화면 봅니다 [screenshot]"))
+        self.assertTrue(ai_bar.wants_screenshot("보세요 [ SCREENSHOT ]"))
+        self.assertFalse(ai_bar.wants_screenshot("[스크린샷]"))
+        self.assertFalse(ai_bar.wants_screenshot(""))
+        self.assertFalse(ai_bar.wants_screenshot(None))
+
+    def test_count(self):
+        self.assertEqual(ai_bar.count_screenshot_requests("[SCREENSHOT][SCREENSHOT]"), 2)
+        self.assertEqual(ai_bar.count_screenshot_requests("없음"), 0)
+        self.assertEqual(ai_bar.count_screenshot_requests(None), 0)
+
+    def test_strip(self):
+        self.assertEqual(ai_bar.strip_screenshot_tags("화면 봅니다 [SCREENSHOT]"), "화면 봅니다")
+        self.assertEqual(ai_bar.strip_screenshot_tags("[SCREENSHOT]"), "")
+        self.assertEqual(ai_bar.strip_screenshot_tags("그대로"), "그대로")
+
+    def test_vision_model_hint(self):
+        self.assertTrue(ai_bar.looks_like_vision_model("llava:7b"))
+        self.assertTrue(ai_bar.looks_like_vision_model("gemma3:4b"))
+        self.assertTrue(ai_bar.looks_like_vision_model("qwen2.5vl:3b"))
+        self.assertTrue(ai_bar.looks_like_vision_model("gpt-4o-mini"))
+        self.assertFalse(ai_bar.looks_like_vision_model("qwen2.5-coder:1.5b"))
+        self.assertFalse(ai_bar.looks_like_vision_model("llama3.2:3b"))
+        self.assertIsNone(ai_bar.looks_like_vision_model(""))
+        self.assertIsNone(ai_bar.looks_like_vision_model("my-custom-model"))
+
+    def test_tool_status(self):
+        status = ai_bar.gui_tool_status(lambda name: "/usr/bin/" + name if name in ("scrot", "xdotool") else None)
+        self.assertEqual(status["capture"], ["scrot"])
+        self.assertTrue(status["xdotool"])
+        self.assertFalse(status["wmctrl"])
+        empty = ai_bar.gui_tool_status(lambda name: None)
+        self.assertEqual(empty["capture"], [])
+        self.assertFalse(empty["xdotool"])
+
+
+class TestScreenCapture(unittest.TestCase):
+    """캡처 도구 탐지·폴백·b64 변환 (실제 화면 없이 검증)."""
+
+    PNG = b"\x89PNG\r\n\x1a\n-ai-bar-shot-"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _which(self, *names):
+        return lambda name: (f"/usr/bin/{name}" if name in names else None)
+
+    def _runner(self, succeed=("scrot",), png=None):
+        calls = []
+        data = png if png is not None else self.PNG
+
+        def run(cmd):
+            calls.append(list(cmd))
+            if cmd[0] not in succeed:
+                return 1, f"{cmd[0]}: cannot open display"
+            Path(cmd[-1]).write_bytes(data)
+            return 0, ""
+
+        run.calls = calls
+        return run
+
+    def test_no_tools_returns_hint(self):
+        capture = ai_bar.ScreenCapture(which=self._which(), out_dir=self.dir)
+        result = capture.capture()
+        self.assertFalse(result["ok"])
+        self.assertIn("sudo apt install scrot", result["hint"])
+        self.assertEqual(capture.tools(), [])
+
+    def test_scrot_success(self):
+        runner = self._runner(("scrot",))
+        capture = ai_bar.ScreenCapture(runner=runner, which=self._which("scrot", "grim"), out_dir=self.dir)
+        result = capture.capture()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["tool"], "scrot")
+        self.assertEqual(result["b64"], ai_bar.base64.b64encode(self.PNG).decode())
+        self.assertEqual(result["bytes"], len(self.PNG))
+        self.assertTrue(Path(result["path"]).is_file())
+        self.assertEqual(Path(result["path"]).parent, self.dir)
+        self.assertEqual(runner.calls, [["scrot", "-o", result["path"]]])
+
+    def test_falls_back_to_next_tool(self):
+        runner = self._runner(("gnome-screenshot",))
+        capture = ai_bar.ScreenCapture(
+            runner=runner, which=self._which("scrot", "gnome-screenshot"), out_dir=self.dir
+        )
+        result = capture.capture()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["tool"], "gnome-screenshot")
+        self.assertEqual([c[0] for c in runner.calls], ["scrot", "gnome-screenshot"])
+        self.assertEqual(runner.calls[1][-1], result["path"])
+
+    def test_all_tools_fail(self):
+        runner = self._runner(())
+        capture = ai_bar.ScreenCapture(runner=runner, which=self._which("scrot", "grim"), out_dir=self.dir)
+        result = capture.capture()
+        self.assertFalse(result["ok"])
+        self.assertIn("scrot", result["error"])
+        self.assertIn("grim", result["error"])
+        self.assertIn("sudo apt install scrot", result["hint"])
+
+    def test_empty_file_counts_as_failure(self):
+        capture = ai_bar.ScreenCapture(
+            runner=self._runner(("scrot",), png=b""), which=self._which("scrot"), out_dir=self.dir
+        )
+        self.assertFalse(capture.capture()["ok"])
+
+    def test_explicit_path_and_command_for(self):
+        capture = ai_bar.ScreenCapture(runner=self._runner(("import",)), which=self._which("import"), out_dir=self.dir)
+        target = str(self.dir / "manual.png")
+        self.assertEqual(capture.command_for("import", target), ["import", "-window", "root", target])
+        self.assertEqual(capture.command_for("grim", target), ["grim", target])
+        self.assertEqual(capture.command_for("scrot", target), ["scrot", "-o", target])
+        result = capture.capture(target)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["path"], target)
+        with self.assertRaises(ValueError):
+            capture.command_for("nope", target)
+
+
+class TestSessionGuiControl(unittest.TestCase):
+    """[SCREENSHOT] → 캡처 → 다음 턴 images 첨부 흐름과 턴당 제한/중지."""
+
+    def setUp(self):
+        self.server = MockOllama().start()
+        self.client = ai_bar.OllamaClient(self.server.url, timeout=10)
+        self.runner = FakeRunner()
+
+    def tearDown(self):
+        self.server.stop()
+
+    def _session(self, capture=None, **kw):
+        params = dict(model="qwen2.5-coder:1.5b", auto_exec=False, max_runs=3, history_limit=8,
+                      options={"num_ctx": 2048, "num_predict": 200},
+                      gui_control=True, screen_size=(1920, 1080),
+                      capture=capture or FakeCapture(), max_screenshots=2)
+        params.update(kw)
+        return ai_bar.Session(self.client, self.runner, **params)
+
+    def test_prompt_off_keeps_light_prompt(self):
+        self.server.responses = ["짧은 답"]
+        session = self._session(gui_control=False)
+        list(session.run_turn("안녕"))
+        system = self.server.requests[0]["messages"][0]["content"]
+        self.assertEqual(system, ai_bar.SYSTEM_PROMPT)
+        self.assertLessEqual(ai_bar.estimate_tokens(system), 150)
+
+    def test_prompt_on_has_gui_hints_and_resolution(self):
+        self.server.responses = ["짧은 답"]
+        session = self._session()
+        list(session.run_turn("안녕"))
+        system = self.server.requests[0]["messages"][0]["content"]
+        self.assertIn("[SCREENSHOT]", system)
+        self.assertIn("1920x1080", system)
+        self.assertIn("xdotool", system)
+
+    def test_screenshot_request_captures_and_attaches(self):
+        self.server.responses = [
+            "화면을 봅니다. [SCREENSHOT]",
+            "버튼이 보입니다.\n```bash\nxdotool mousemove 10 20 click 1\n```",
+        ]
+        capture = FakeCapture()
+        session = self._session(capture=capture)
+        events = list(session.run_turn("그 버튼 눌러줘"))
+        kinds = [e["type"] for e in events]
+        self.assertIn("screenshot_start", kinds)
+        self.assertIn("screenshot_done", kinds)
+        self.assertIn("pending", kinds)
+        self.assertEqual(capture.calls, 1)
+        # 두 번째 요청에 캡처 이미지가 images 로 들어가야 한다
+        second = self.server.requests[1]["messages"]
+        attached = [m for m in second if m.get("images")]
+        self.assertEqual(len(attached), 1)
+        self.assertEqual(attached[0]["images"], ["QUJD"])
+        self.assertIn("화면 캡처", attached[0]["content"])
+
+    def test_screenshot_only_reply_stops_after_capture_when_no_followup(self):
+        self.server.responses = ["[SCREENSHOT]", "화면에 터미널이 보입니다."]
+        capture = FakeCapture()
+        session = self._session(capture=capture)
+        events = list(session.run_turn("뭐 보여?"))
+        self.assertEqual(capture.calls, 1)
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertEqual(session.messages[-1]["content"], "화면에 터미널이 보입니다.")
+
+    def test_screenshot_limit_per_turn(self):
+        self.server.responses = ["[SCREENSHOT]"] * 6
+        capture = FakeCapture()
+        session = self._session(capture=capture, auto_exec=True, max_screenshots=2)
+        events = list(session.run_turn("계속 봐"))
+        kinds = [e["type"] for e in events]
+        self.assertEqual(capture.calls, 2)
+        self.assertIn("screenshot_limit", kinds)
+
+    def test_zero_limit_blocks_capture(self):
+        self.server.responses = ["[SCREENSHOT]"]
+        capture = FakeCapture()
+        session = self._session(capture=capture, max_screenshots=0)
+        events = list(session.run_turn("봐"))
+        self.assertEqual(capture.calls, 0)
+        self.assertIn("screenshot_limit", [e["type"] for e in events])
+
+    def test_gui_off_ignores_screenshot_tag(self):
+        self.server.responses = ["[SCREENSHOT]"]
+        capture = FakeCapture()
+        session = self._session(capture=capture, gui_control=False)
+        events = list(session.run_turn("봐"))
+        self.assertEqual(capture.calls, 0)
+        self.assertIn("note", [e["type"] for e in events])
+        self.assertFalse(any(m.get("images") for m in session.messages))
+
+    def test_capture_failure_feeds_hint_and_continues(self):
+        self.server.responses = ["[SCREENSHOT]", "화면을 볼 수 없어 확인이 필요합니다."]
+        capture = FakeCapture(ok=False)
+        session = self._session(capture=capture)
+        events = list(session.run_turn("봐"))
+        kinds = [e["type"] for e in events]
+        self.assertIn("screenshot_failed", kinds)
+        failed = [e for e in events if e["type"] == "screenshot_failed"][0]
+        self.assertIn("sudo apt install scrot", failed["hint"])
+        self.assertEqual(capture.calls, 1)
+        self.assertEqual(events[-1]["type"], "done")
+        sent = [m["content"] for m in self.server.requests[1]["messages"] if m["role"] == "user"]
+        self.assertTrue(any("화면 캡처 실패" in text for text in sent))
+
+    def test_cancel_stops_before_capture(self):
+        self.server.responses = ["[SCREENSHOT]"]
+        capture = FakeCapture()
+        session = self._session(capture=capture)
+        cancel = threading.Event()
+
+        class CancelAfterFirstChunk:
+            def __init__(self, base, event):
+                self.base = base
+                self.event = event
+
+            def chat_stream(self, model, messages, options=None, cancel=None):
+                for piece in self.base.chat_stream(model, messages, options=options, cancel=cancel):
+                    yield piece
+                    self.event.set()
+
+        session.client = CancelAfterFirstChunk(self.client, cancel)
+        events = list(session.run_turn("봐", cancel))
+        self.assertEqual(capture.calls, 0)
+        self.assertEqual(events[-1]["type"], "cancelled")
+
+    def test_no_capture_object_reports_failure(self):
+        self.server.responses = ["[SCREENSHOT]"]
+        session = self._session()
+        session.capture = None
+        events = list(session.run_turn("봐"))
+        failed = [e for e in events if e["type"] == "screenshot_failed"]
+        self.assertTrue(failed)
+        self.assertIn("sudo apt install scrot", failed[0]["hint"])
+
+    def test_manual_run_allows_one_screenshot(self):
+        self.server.responses = ["[SCREENSHOT]", "끝"]
+        capture = FakeCapture()
+        session = self._session(capture=capture)
+        list(session.run_command("ls"))
+        self.assertEqual(capture.calls, 1)
+
+
+class TestGuiConfig(unittest.TestCase):
+    def test_defaults(self):
+        self.assertFalse(ai_bar.DEFAULT_CONFIG["gui_control"])
+        self.assertEqual(ai_bar.DEFAULT_CONFIG["max_screenshots"], 2)
+
+    def test_bool_coercion_and_shot_normalization(self):
+        self.assertTrue(ai_bar.normalize_config({"gui_control": "true"})["gui_control"])
+        self.assertFalse(ai_bar.normalize_config({"gui_control": "false"})["gui_control"])
+        self.assertFalse(ai_bar.normalize_config({"gui_control": 0})["gui_control"])
+        self.assertEqual(ai_bar.normalize_config({"max_screenshots": "5"})["max_screenshots"], 5)
+        self.assertEqual(ai_bar.normalize_config({"max_screenshots": "x"})["max_screenshots"], 2)
+        self.assertEqual(ai_bar.normalize_config({"max_screenshots": -3})["max_screenshots"], 0)
+
+    def test_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.json")
+            cfg = ai_bar.normalize_config({"gui_control": True, "max_screenshots": 3})
+            ai_bar.save_config(cfg, path)
+            again = ai_bar.load_config(path)
+            self.assertTrue(again["gui_control"])
+            self.assertEqual(again["max_screenshots"], 3)
+
+
 class TestGuiSmoke(unittest.TestCase):
     def setUp(self):
         self.server = MockOllama().start()
@@ -1020,6 +1366,147 @@ class TestGuiSmoke(unittest.TestCase):
         self._drain_app(app)
         self.assertEqual(ai_bar.active_model(app.cfg), "llama3.2:3b")
         self.assertEqual(app.bottom_label.cget("text"), "🤖 ollama · llama3.2:3b")
+
+    # --- 1.1.0 GUI 화면 제어: 📷 버튼 · 🖥️ 토글 · [SCREENSHOT] 이벤트 ------
+    PNG_1x1 = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGA"
+               "hKmMIQAAAABJRU5ErkJggg==")
+
+    def _fake_screen(self, tmp, ok=True, name="screen.png"):
+        """진짜 1x1 PNG 파일을 만들고 그 경로를 돌려주는 ScreenCapture 대역."""
+        path = Path(tmp) / name
+        if ok:
+            path.write_bytes(base64.b64decode(self.PNG_1x1))
+        return FakeCapture(ok=ok, path=str(path))
+
+    def test_screenshot_button_attaches_current_screen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            capture = self._fake_screen(tmp)
+            self.app.capture = capture
+            self.app.shot_btn.invoke()
+        self.assertEqual(capture.calls, 1)
+        self.assertEqual(len(self.app.attachments), 1)
+        self.assertEqual(self.app.attachments[0]["kind"], "image")
+        self.assertTrue(self.app.attachments[0]["b64"])
+        self.assertEqual(len(self.app.chips.children), 1)
+        self.assertTrue(self.app.chips.packed)
+        self.assertIn("현재 화면을 첨부했습니다", self.app.chat.buffer)
+        self.assertIn("scrot", self.app.chat.buffer)
+        self.assertTrue(self.app.status_label.cget("text").startswith("📷"))
+
+    def test_screenshot_button_attachment_goes_out_with_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.app.capture = self._fake_screen(tmp)
+            self.app.shot_btn.invoke()
+        self.server.responses = ["화면을 받았습니다."]
+        self.app.input.insert("1.0", "이 화면 설명해줘")
+        self.app._on_send()
+        self._drain()
+        self.assertIn("화면을 받았습니다.", self.app.chat.buffer)
+        self.assertEqual(self.app.attachments, [])
+        sent = self.server.requests[0]["messages"]
+        attached = [m for m in sent if m.get("images")]
+        self.assertEqual(len(attached), 1)
+        self.assertIn("이 화면 설명해줘", attached[0]["content"])
+
+    def test_screenshot_button_skips_duplicate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            capture = self._fake_screen(tmp)
+            self.app.capture = capture
+            self.app.shot_btn.invoke()
+            self.app.shot_btn.invoke()
+        self.assertEqual(capture.calls, 2)
+        self.assertEqual(len(self.app.attachments), 1)
+        self.assertIn("이미 첨부된 화면", self.app.chat.buffer)
+
+    def test_screenshot_button_failure_shows_install_hint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.app.capture = self._fake_screen(tmp, ok=False)
+            self.app.shot_btn.invoke()
+        self.assertEqual(self.app.attachments, [])
+        self.assertIn("화면 캡처 실패", self.app.chat.buffer)
+        self.assertIn("sudo apt install scrot", self.app.chat.buffer)
+        self.assertEqual(self.app.status_label.cget("text"), "대기")
+
+    def test_screenshot_button_respects_attachment_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            capture = self._fake_screen(tmp)
+            self.app.capture = capture
+            self.app.attachments = [{"path": f"dummy{i}"} for i in range(ai_bar.MAX_ATTACHMENTS)]
+            self.app.shot_btn.invoke()
+        self.assertEqual(capture.calls, 0)
+        self.assertIn(f"최대 {ai_bar.MAX_ATTACHMENTS}개", self.app.chat.buffer)
+
+    def test_gui_toggle_on_off_changes_prompt_and_config(self):
+        self.assertFalse(self.app.session.gui_control)
+        self.app.gui_check.invoke()  # OFF → ON
+        self.assertTrue(self.app.cfg["gui_control"])
+        self.assertTrue(self.app.session.gui_control)
+        self.assertTrue(self.app.gui_var.get())
+        self.assertIn("화면 제어 ON", self.app.chat.buffer)
+        prompt = self.app.session.system_prompt()
+        self.assertIn("[SCREENSHOT]", prompt)
+        self.assertIn("1920x1080", prompt)
+        self.assertIn("xdotool", prompt)
+        self.assertTrue(ai_bar.load_config(self._cfg_path)["gui_control"])
+        self.app.gui_check.invoke()  # ON → OFF
+        self.assertFalse(self.app.cfg["gui_control"])
+        self.assertFalse(self.app.session.gui_control)
+        self.assertEqual(self.app.session.system_prompt(), ai_bar.SYSTEM_PROMPT)
+        self.assertIn("화면 제어 OFF", self.app.chat.buffer)
+        self.assertFalse(ai_bar.load_config(self._cfg_path)["gui_control"])
+
+    def test_gui_toggle_reports_capture_tool_status(self):
+        self.app.gui_check.invoke()
+        buffer = self.app.chat.buffer
+        self.assertIn("캡처", buffer)
+        self.assertIn("xdotool", buffer)
+
+    def test_screenshot_events_render(self):
+        self.app._handle({"type": "screenshot_start"})
+        self.assertIn("화면 캡처 중", self.app.chat.buffer)
+        self.app._handle({"type": "screenshot_done", "path": "/tmp/a.png", "tool": "scrot"})
+        self.assertIn("화면을 모델에 전달했습니다", self.app.chat.buffer)
+        self.assertIn("scrot", self.app.chat.buffer)
+        self.app._handle({"type": "screenshot_failed", "text": "도구 없음",
+                          "hint": ai_bar.CAPTURE_INSTALL_HINT})
+        self.assertIn("화면 캡처 실패: 도구 없음", self.app.chat.buffer)
+        self.assertIn("sudo apt install scrot", self.app.chat.buffer)
+        self.app._handle({"type": "screenshot_limit"})
+        self.assertIn("한도", self.app.chat.buffer)
+        self.assertFalse(self.app.busy)
+
+    def test_send_flow_with_screenshot_request(self):
+        self.app.gui_check.invoke()  # 화면 제어 ON
+        with tempfile.TemporaryDirectory() as tmp:
+            self.app.capture = self._fake_screen(tmp)
+            self.app.session.capture = self.app.capture
+            self.server.responses = ["[SCREENSHOT]", "화면에 터미널 창이 보입니다."]
+            self.app.input.insert("1.0", "뭐가 보여?")
+            self.app._on_send()
+            self.assertTrue(self.app.busy)
+            self._drain()
+        self.assertIn("화면 캡처 중", self.app.chat.buffer)
+        self.assertIn("화면을 모델에 전달했습니다", self.app.chat.buffer)
+        self.assertIn("화면에 터미널 창이 보입니다.", self.app.chat.buffer)
+        second = self.server.requests[1]["messages"]
+        attached = [m for m in second if m.get("images")]
+        self.assertEqual(len(attached), 1)
+        self.assertIn("화면 캡처", attached[0]["content"])
+        self.assertFalse(self.app.busy)
+
+    def test_settings_dialog_saves_gui_checkbox(self):
+        dialog = ai_bar.SettingsDialog(self.app)
+        self.assertFalse(dialog.gui_var.get())
+        self.assertIn("sudo apt install xdotool scrot wmctrl", dialog.gui_hint.cget("text"))
+        dialog.gui_var.set(True)
+        dialog.save()
+        self.assertTrue(self.app.cfg["gui_control"])
+        self.assertTrue(self.app.session.gui_control)
+        self.assertTrue(self.app.gui_var.get())
+        self.assertIn("[SCREENSHOT]", self.app.session.system_prompt())
+        self.assertTrue(ai_bar.load_config(self._cfg_path)["gui_control"])
+        again = ai_bar.SettingsDialog(self.app)  # 다시 열면 체크 상태 유지
+        self.assertTrue(again.gui_var.get())
 
     def _drain_app(self, app, timeout=5.0):
         deadline = time.time() + timeout

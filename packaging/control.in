@@ -4,6 +4,7 @@ Section: utils
 Priority: optional
 Architecture: all
 Depends: python3, python3-tk
+Recommends: xdotool, scrot, wmctrl
 Maintainer: Jeonghoon Kim <kjhliebe@gmail.com>
 Installed-Size: @INSTALLED_SIZE@
 Homepage: https://github.com/kjhliebe/DK-Linux-side-bar-AI-chat
@@ -17,5 +18,11 @@ Description: ultra-light AI sidebar for Linux with shell control
  0.5B-3B CPU models remain responsive.
  .
  Features: model list from /api/tags or /api/models, streaming output,
- photo and file attachments, always-on-top toggle, automatic or click-to-run
+ photo and file attachments, manual screen capture (camera button),
+ optional GUI control (screen capture on AI request plus xdotool/wmctrl
+ click and typing), always-on-top toggle, automatic or click-to-run
  command execution (max 3 chained), config stored with 0600 permissions.
+ .
+ Screen control needs a capture tool (scrot, gnome-screenshot, imagemagick,
+ grim, ...) and, for clicking and typing, xdotool and wmctrl. They are only
+ recommended, so the app still installs and runs without them.
