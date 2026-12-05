@@ -526,8 +526,8 @@ class TestBorderlessConfig(unittest.TestCase):
         self.assertIs(ai_bar.normalize_config({"borderless": 0})["borderless"], False)
         self.assertIs(ai_bar.normalize_config({})["borderless"], False)
 
-    def test_version_is_1_2_2(self):
-        self.assertEqual(ai_bar.APP_VERSION, "1.2.2")
+    def test_version_is_1_2_3(self):
+        self.assertEqual(ai_bar.APP_VERSION, "1.2.3")
 
 
 class TestConfigSecurity(unittest.TestCase):
@@ -1346,7 +1346,10 @@ class TestGuiSmoke(unittest.TestCase):
         self.app._handle({"type": "pending", "commands": ["df -h"]})
         self.assertIn("디스크 확인", self.app.chat.buffer)
         self.assertIn("확인합니다", self.app.chat.buffer)
-        self.assertEqual(len(self.app.chat.windows), 1)  # ▶ 실행 버튼 1개
+        copy_rows = [row for row, _button in self.app._copy_rows]
+        run_rows = [w for w in self.app.chat.windows if w not in copy_rows]
+        self.assertEqual(len(run_rows), 1)              # ▶ 실행 버튼 1개
+        self.assertEqual(len(copy_rows), 1)             # 답변 아래 복사 아이콘 1개(1.2.3)
 
     def test_exec_result_rendering(self):
         self.app._handle({"type": "exec_start", "command": "df -h"})
@@ -1379,11 +1382,14 @@ class TestGuiSmoke(unittest.TestCase):
         self.assertIn("인사해줘", self.app.chat.buffer)
         self.assertIn("실행할 명령 1개", self.app.chat.buffer)
         self.assertFalse(self.app.busy)
-        # 자동 실행 OFF → 아직 실행되지 않고 ▶ 실행 버튼 1개만 있어야 한다
-        self.assertEqual(len(self.app.chat.windows), 1)
+        # 자동 실행 OFF → 아직 실행되지 않고 ▶ 실행 버튼 1개만 있어야 한다(복사 아이콘 줄은 별개)
+        run_rows = [w for w in self.app.chat.windows
+                    if any(isinstance(c, fake_tk.Button) for c in w.children)]
+        self.assertEqual(len(run_rows), 1)
+        self.assertEqual(len(self.app._copy_rows), 1)   # 답변 아래 복사 아이콘
         self.assertNotIn("$ echo hi", self.app.chat.buffer)
         # 버튼을 누르면 실행되고 결과가 표시된다
-        row = self.app.chat.windows[0]
+        row = run_rows[0]
         button = [c for c in row.children if isinstance(c, fake_tk.Button)][0]
         button.invoke()
         self._drain()
@@ -2284,7 +2290,7 @@ class TestI18nGui(NewGuiCase):
         self.assertEqual(app.top_check.cget("text"), "Always on top")
         self.assertEqual(app.status_label.cget("text"), "Ready")
         self.assertIn("Chat in the right sidebar", app.chat.buffer)
-        self.assertEqual(app.version_label.cget("text"), "v1.2.2")
+        self.assertEqual(app.version_label.cget("text"), "v1.2.3")
 
     def test_all_four_languages_build(self):
         for code in ai_bar.LANGUAGES:
@@ -2674,6 +2680,165 @@ class TestCommandBlockCopy(NewGuiCase):
         self.assertEqual(menus[-1].labels(), [ai_bar.tr("menu.copy_selection"), ai_bar.tr("menu.copy_all")])
 
 
+# ---------------------------------------------------------------------------
+# 1.2.3 — 답변마다 단색 복사 아이콘 · 본문 드래그 선택 복사
+# ---------------------------------------------------------------------------
+class TestAnswerCopy(NewGuiCase):
+    """답변 말풍선 아래 복사 아이콘과, 본문 드래그 선택 → Ctrl+C 복사."""
+
+    def _answer(self, *parts, end="done"):
+        for part in parts:
+            self.app._handle({"type": "delta", "text": part})
+        self.app._handle({"type": end})
+
+    def _copy_button(self, index=-1):
+        return self.app._copy_rows[index][1]
+
+    # --- 복사 아이콘 ------------------------------------------------------
+    def test_answer_gets_one_copy_icon(self):
+        self._answer("확인했습니다. ", "디스크는 64% 남았습니다.")
+        self.assertEqual(self.app.answer_copy_texts(), ["확인했습니다. 디스크는 64% 남았습니다."])
+        button = self._copy_button()
+        self.assertTrue(getattr(button, "is_copy_button", False))
+        self.assertIsInstance(button, fake_tk.Canvas)
+        row = button.master
+        self.assertIn(row, self.app.chat.windows)      # 채팅창 안에 들어가 있다
+
+    def test_icon_is_drawn_monochrome_not_emoji(self):
+        """📋 이모지 대신 단색 선 모양(겹친 종이 두 장)을 그린다."""
+        self._answer("안녕하세요")
+        button = self._copy_button()
+        shapes = [item for item in button.items if item.get("type") == "rectangle"]
+        self.assertEqual(len(shapes), 2)                       # 앞·뒤 종이 두 장
+        self.assertTrue(all(item.get("outline") == ai_bar.MUTED for item in shapes))
+        self.assertFalse([item for item in button.items if item.get("type") == "text"])
+        self.assertNotIn("📋", str(button.items))
+        self.assertEqual(button.cget("cursor"), "hand2")
+
+    def test_one_click_copies_the_whole_answer(self):
+        self._answer("줄 1\n", "줄 2")
+        button = self._copy_button()
+        copied = []
+        button.clipboard_append = lambda text, **kw: copied.append(text)
+        button.event_generate("<Button-1>", x=8, y=8)
+        self.assertEqual(copied, ["줄 1\n줄 2"])
+        self.assertTrue(button._copied)
+
+    def test_icon_flashes_a_check_then_returns(self):
+        self._answer("복사할 답변")
+        button = self._copy_button()
+        button.clipboard_append = lambda text, **kw: None
+        button.copy()
+        self.assertEqual(len([i for i in button.items if i.get("type") == "line"]), 1)
+        button._reset_icon()
+        self.assertFalse(button._copied)
+        self.assertEqual(len([i for i in button.items if i.get("type") == "rectangle"]), 2)
+
+    def test_hover_brightens_the_icon(self):
+        self._answer("hover")
+        button = self._copy_button()
+        button.event_generate("<Enter>", x=2, y=2)
+        outlines = {item.get("outline") for item in button.items}
+        self.assertEqual(outlines, {ai_bar.FG})
+        button.event_generate("<Leave>", x=2, y=2)
+        self.assertEqual({item.get("outline") for item in button.items}, {ai_bar.MUTED})
+
+    def test_status_bar_says_copied(self):
+        self._answer("답변")
+        self._copy_button()._on_copy("답변")
+        self.assertEqual(self.app.status_label.cget("text"), ai_bar.tr("note.copied"))
+
+    def test_copy_tooltip_follows_language(self):
+        self._answer("답변")
+        tips = [tip for tip in ai_bar._Tooltip._active
+                if getattr(tip.widget, "is_copy_button", False)]
+        self.assertTrue(tips)
+        self.assertEqual(tips[-1].text, "이 답변 전체 복사")
+        ai_bar.set_language("en")
+        self.assertEqual(tips[-1].text, "Copy this whole answer")
+
+    # --- 답변 경계 ---------------------------------------------------------
+    def test_copy_skips_command_notes_shown_between(self):
+        """명령 실행 안내·결과가 답변 사이에 꺼어도 복사되는 것은 모델 글자뿐이다."""
+        self.app._handle({"type": "delta", "text": "확인합니다.\n"})
+        self.app._handle({"type": "pending", "commands": ["ls -al"]})
+        self.app._handle({"type": "exec_start", "command": "ls -al"})
+        self.app._handle({"type": "delta", "text": "결과는 위와 같습니다."})
+        self.app._handle({"type": "done"})
+        text = self.app.answer_copy_texts()[-1]
+        self.assertEqual(text, "확인합니다.\n결과는 위와 같습니다.")
+        self.assertNotIn("$ ls -al", text)
+        self.assertNotIn(ai_bar.tr("note.pending", count=1), text)
+
+    def test_each_answer_has_its_own_icon(self):
+        self._answer("첫 번째 답변")
+        self.app._handle({"type": "user", "text": "다시"})
+        self.app._handle({"type": "delta", "text": "두 번째 답변"})
+        self.app._handle({"type": "done"})
+        self.assertEqual(self.app.answer_copy_texts(), ["첫 번째 답변", "두 번째 답변"])
+
+    def test_user_message_and_welcome_have_no_icon(self):
+        self.app._handle({"type": "user", "text": "질문"})
+        self.assertEqual(self.app._copy_rows, [])
+
+    def test_error_and_cancel_keep_what_was_written(self):
+        self.app._handle({"type": "delta", "text": "일부만 온 답변"})
+        self.app._handle({"type": "error", "text": "boom"})
+        self.assertEqual(self.app.answer_copy_texts(), ["일부만 온 답변"])
+        self.app._handle({"type": "delta", "text": "중지된 답변"})
+        self.app._handle({"type": "cancelled"})
+        self.assertEqual(self.app.answer_copy_texts()[-1], "중지된 답변")
+
+    def test_empty_answer_adds_no_icon(self):
+        self.app._handle({"type": "done"})
+        self.assertEqual(self.app._copy_rows, [])
+
+    def test_new_chat_drops_copy_rows(self):
+        self._answer("답변")
+        self.app._on_new_chat()
+        self.assertEqual(self.app._copy_rows, [])
+        self.assertEqual(self.app.answer_copy_texts(), [])
+
+    def test_copy_button_does_not_steal_input_focus(self):
+        self._answer("답변")
+        button = self._copy_button()
+        before = self.app.input.focus_calls
+        self.root.event_generate("<Button-1>", x=1, y=1, widget=button)
+        self.assertEqual(self.app.input.focus_calls, before)
+
+    # --- 본문 선택 복사 ---------------------------------------------------
+    def test_chat_body_looks_selectable(self):
+        self.assertEqual(self.app.chat.cget("cursor"), "xterm")
+
+    def test_ctrl_c_copies_the_selection(self):
+        self.app.chat.get = lambda first=None, last=None: (
+            "고른 부분" if first == "sel.first" else "")
+        copied = []
+        self.root.clipboard_append = lambda text, **kw: copied.append(text)
+        for sequence in ("<Control-c>", "<Control-C>"):
+            self.assertIn(sequence, self.app.chat._binds)
+        self.app.chat.event_generate("<Control-c>", x=1, y=1)
+        self.assertEqual(copied, ["고른 부분"])
+        self.assertEqual(self.app.status_label.cget("text"), ai_bar.tr("note.copied"))
+
+    def test_ctrl_c_without_selection_copies_nothing(self):
+        copied = []
+        self.root.clipboard_append = lambda text, **kw: copied.append(text)
+        self.assertIsNone(self.app._copy_chat_selection())
+        self.assertEqual(copied, [])
+
+    def test_right_click_menu_offers_selection_copy(self):
+        labels = [entry["label"] for entry in self.app.menu.entries if entry.get("label")]
+        self.assertIn(ai_bar.tr("menu.copy_selection"), labels)
+        self.assertIn(ai_bar.tr("menu.copy_all"), labels)
+
+    def test_copy_row_follows_chat_width(self):
+        self._answer("답변")
+        self.app.chat.winfo_width = lambda: 400
+        self.app._sync_copy_rows()
+        self.assertEqual(int(self._copy_button().master.cget("width")), 382)
+
+
 class TestTooltipDismiss(NewGuiCase):
     """툴팁이 창/바탕화면에 남지 않는지 — 사진의 "서랍으로 접기"·"서랍에서 열기" 잔상."""
 
@@ -2969,7 +3134,7 @@ class TestSudoDialog(NewGuiCase):
 
 
 class TestPackaging(unittest.TestCase):
-    """deb 메타데이터·버전 표기(1.2.2)."""
+    """deb 메타데이터·버전 표기(1.2.3)."""
 
     def test_control_depends_on_gui_tools(self):
         text = (ROOT / "packaging" / "control.in").read_text(encoding="utf-8")

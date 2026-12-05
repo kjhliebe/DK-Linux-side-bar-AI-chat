@@ -23,15 +23,18 @@ Description: ultra-light AI sidebar for Linux with shell control
  click and typing), auto-hide drawer tab at the right screen edge,
  model-load progress gauge (percent and elapsed seconds), UI in Korean,
  English, Japanese or Chinese, always-on-top toggle, automatic or
- click-to-run command execution (max 3 chained), config stored with
- 0600 permissions.
+ click-to-run command execution (max 3 chained), per-answer copy icon,
+ selectable message text, config stored with 0600 permissions.
  .
  Screen control needs a capture tool and, for clicking and typing, xdotool and
  wmctrl. xdotool and scrot are installed automatically as dependencies; wmctrl
  and the alternative capture tools (imagemagick, grim, gnome-screenshot) are
  recommended, so the app still installs and runs without them.
  .
- 1.2.2: command lines are drawn in read-only text blocks you can drag-select
- and copy (Ctrl+C), tooltips no longer stay on the desktop after the drawer
- collapses or focus moves, and sudo commands get a small password window
- instead of failing with "a terminal is required".
+ 1.2.3: every answer gets a small monochrome copy icon under the bubble that
+ copies that whole answer in one click, and any text in a bubble can be
+ drag-selected and copied with Ctrl+C or the right-click menu. 1.2.2: command
+ lines are drawn in read-only text blocks you can drag-select and copy (Ctrl+C),
+ tooltips no longer stay on the desktop after the drawer collapses or focus
+ moves, and sudo commands get a small password window instead of failing with
+ "a terminal is required".

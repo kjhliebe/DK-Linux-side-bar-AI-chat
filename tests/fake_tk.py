@@ -387,6 +387,46 @@ class Scrollbar(Widget):
         return None
 
 
+class Canvas(Widget):
+    """그림 위젯 대역 — 그린 항목(선·사각형)을 목록으로 보관만 한다."""
+
+    def __init__(self, master=None, **kw):
+        super().__init__(master, **kw)
+        self.items = []
+
+    def _add(self, kind, coords, kw):
+        self.items.append({"type": kind, "coords": tuple(coords), **kw})
+        return len(self.items)
+
+    def create_line(self, *coords, **kw):
+        return self._add("line", coords, kw)
+
+    def create_rectangle(self, *coords, **kw):
+        return self._add("rectangle", coords, kw)
+
+    def create_polygon(self, *coords, **kw):
+        return self._add("polygon", coords, kw)
+
+    def create_oval(self, *coords, **kw):
+        return self._add("oval", coords, kw)
+
+    def create_text(self, *coords, **kw):
+        return self._add("text", coords, kw)
+
+    def itemconfigure(self, item, **kw):
+        for entry in self.items:
+            if entry is item:
+                entry.update(kw)
+
+    def delete(self, *args):
+        if not args or args[0] == "all":
+            self.items = []
+            return None
+        tag = args[0]
+        self.items = [item for item in self.items if item.get("tags") != tag]
+        return None
+
+
 class Menu(Widget):
     def __init__(self, master=None, **kw):
         super().__init__(master, **kw)
@@ -478,7 +518,6 @@ class Combobox(Widget):
 
 # --- module-level names the app uses -------------------------------------
 LabelFrame = Frame
-Canvas = Widget
 Listbox = Widget
 messagebox = SimpleNamespace(showerror=lambda *a, **k: None,
                              showinfo=lambda *a, **k: None,

@@ -25,6 +25,8 @@ ai_bar.py — 리눅스 미니PC용 초경량 AI 사이드바 (tkinter + Ollama)
   * 모델 로드 진행률: 첫 토큰이 오기 전 대기 시간을 0→95% 로 부드럽게 보여준다
     (Ollama /api/ps 로 이미 올라온 모델인지 확인, 실측 % 가 있으면 그것을 표시).
   * 다국어: 한국어 · English · 日本語 · 中文 (⚙ 설정 → 언어), 저장 즉시 반영
+  * 답변 복사(1.2.3): 답변마다 아래에 단색 복사 아이콘 — 한 번 누르면 그 답변 전체가
+    클립보드로. 본문은 드래그 선택 → Ctrl+C / 우클릭 복사도 그대로 된다.
 """
 
 from __future__ import annotations
@@ -50,7 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 APP_NAME = "ai-bar"
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 
 # tkinter 는 GUI 실행 시점에만 로드한다(헤드리스 로직 테스트를 위해).
@@ -359,6 +361,11 @@ TEXT = {
     "menu.copy_selection": {"ko": "선택 복사", "en": "Copy selection", "ja": "選択範囲をコピー", "zh": "复制选中内容"},
     "menu.copy_all": {"ko": "전체 복사", "en": "Copy all", "ja": "すべてコピー", "zh": "全部复制"},
     "menu.new_chat": {"ko": "새 대화", "en": "New chat", "ja": "新しい会話", "zh": "新对话"},
+    "tip.copy_answer": {
+        "ko": "이 답변 전체 복사", "en": "Copy this whole answer",
+        "ja": "この回答をすべてコピー", "zh": "复制这段回答",
+    },
+    "note.copied": {"ko": "복사됨", "en": "Copied", "ja": "コピーしました", "zh": "已复制"},
     "menu.settings": {"ko": "⚙ 설정 열기…", "en": "⚙ Open settings…", "ja": "⚙ 設定を開く…", "zh": "⚙ 打开设置…"},
     "menu.no_models": {
         "ko": "({provider} 모델 목록 없음)", "en": "(no {provider} models)",
@@ -2735,10 +2742,153 @@ def command_block_class():
     return _COMMAND_BLOCK_CLASS
 
 
+_COPY_BUTTON_CLASS = None
+COPY_ROW_HEIGHT = 20          # 답변 아래 복사 아이콘 줄의 높이(px)
+
+
+def copy_button_class():
+    """CopyButton 클래스 — 답변 한 개를 통째로 복사하는 단색 선형 아이콘(1.2.3).
+
+    컬러 이모지(📋) 대신 GTK 의 `edit-copy-symbolic` 같은 **단색 선 모양**을
+    작은 캔버스에 직접 그린다(테마·폰트·이모지 폰트에 따라 모양이 달라지지 않고,
+    어떤 배포판에서도 같은 모습으로 나온다).
+      · 평소: 회색(MUTED) 두 장의 겹친 종이   · 마우스를 올리면: 밝게(FG)
+      · 누르면: 클립보드에 답변 전체 복사 → 잠깐 초록 체크(OK_FG) 후 원래대로
+
+    위젯 생성은 tkinter 가 로드된 뒤에만 할 수 있어 클래스를 미리 만들지 않는다
+    (CommandBlock 과 같은 방식).
+    """
+    global _COPY_BUTTON_CLASS
+    if _COPY_BUTTON_CLASS is not None:
+        return _COPY_BUTTON_CLASS
+    if tk is None:
+        raise AttributeError("CopyButton 은 tkinter 가 로드된 뒤에 만들 수 있습니다")
+
+    class CopyButton(tk.Canvas):
+        """단색 복사 아이콘 — 한 번 누르면 self.text 전체를 클립보드로 넣는다."""
+
+        SIZE = 18                 # 아이콘 상자(px)
+        STROKE = 1.2              # 선 굵기(단색 선형)
+        DONE_MS = 1100            # 복사 후 체크를 보여 주는 시간
+        is_copy_button = True     # _on_window_click 이 isinstance 없이 알아보는 표시
+
+        def __init__(self, master, text: str = "", bg=BG, fg=MUTED, hover=FG, done=OK_FG,
+                     on_copy=None, **kw):
+            self.text = text or ""
+            self._bg = bg
+            self._fg = fg
+            self._hover = hover
+            self._done = done
+            self._on_copy = on_copy
+            self._hovering = False
+            self._copied = False
+            self._after_id = None
+            self._items = []
+            options = dict(width=self.SIZE, height=self.SIZE, bg=bg, bd=0,
+                           highlightthickness=0, cursor="hand2", takefocus=0)
+            options.update(kw)
+            super().__init__(master, **options)
+            self._draw()
+            self.bind("<Button-1>", self._on_click, add="+")
+            self.bind("<Enter>", self._on_enter, add="+")
+            self.bind("<Leave>", self._on_leave, add="+")
+
+        # --- 모양 --------------------------------------------------------
+        def color(self) -> str:
+            if self._copied:
+                return self._done
+            return self._hover if self._hovering else self._fg
+
+        def _draw(self):
+            """아이콘을 다시 그린다 — 겹친 종이 두 장(복사) 또는 체크(복사됨)."""
+            try:
+                self.delete("icon")
+            except Exception:
+                pass
+            self._items = []
+            color = self.color()
+            if self._copied:
+                self._items.append(self.create_line(4, 9.5, 7.5, 13, 14.5, 4.5, fill=color,
+                                                    width=1.8, capstyle="round",
+                                                    joinstyle="round", tags="icon"))
+                return self._items
+            # 뒤 종이 — 앞 종이가 덮이지 않는 위·오른쪽만 보인다
+            self._items.append(self.create_rectangle(6, 2.5, 15, 11.5, outline=color,
+                                                     width=self.STROKE, tags="icon"))
+            # 앞 종이 — 배경색으로 채워 뒤 종이와 겹친 부분을 가린다
+            self._items.append(self.create_rectangle(3, 6, 12, 15, outline=color,
+                                                     width=self.STROKE, fill=self._bg,
+                                                     tags="icon"))
+            return self._items
+
+        def _on_enter(self, event=None):
+            self._hovering = True
+            self._draw()
+            return None
+
+        def _on_leave(self, event=None):
+            self._hovering = False
+            self._draw()
+            return None
+
+        # --- 복사 --------------------------------------------------------
+        def text_content(self) -> str:
+            return self.text
+
+        def _to_clipboard(self, text: str):
+            try:
+                self.clipboard_clear()
+                self.clipboard_append(text)
+            except Exception:
+                pass
+
+        def copy(self) -> str:
+            """답변 전체를 클립보드로 넣고 잠깐 체크 표시로 바꾼다."""
+            text = self.text_content()
+            if text:
+                self._to_clipboard(text)
+            self._copied = True
+            self._draw()
+            if callable(self._on_copy):
+                try:
+                    self._on_copy(text)
+                except Exception:
+                    pass
+            self._schedule_reset()
+            return text
+
+        def _schedule_reset(self):
+            if self._after_id is not None:
+                try:
+                    self.after_cancel(self._after_id)
+                except Exception:
+                    pass
+                self._after_id = None
+            try:
+                self._after_id = self.after(self.DONE_MS, self._reset_icon)
+            except Exception:
+                self._after_id = None
+
+        def _reset_icon(self):
+            self._after_id = None
+            self._copied = False
+            self._draw()
+            return None
+
+        def _on_click(self, event=None):
+            self.copy()
+            return "break"
+
+    _COPY_BUTTON_CLASS = CopyButton
+    return _COPY_BUTTON_CLASS
+
+
 def __getattr__(name):
     """`ai_bar.CommandBlock` 로도 꺼낼 수 있게(테스트·기존 코드 호환)."""
     if name == "CommandBlock":
         return command_block_class()
+    if name == "CopyButton":
+        return copy_button_class()
     raise AttributeError(name)
 
 
@@ -2780,6 +2930,10 @@ class AIBarApp:
         self._drag = None
         # 명령어 블록(선택·복사 가능한 Text) — 새 대화에서 함께 지운다
         self._command_blocks: list[CommandBlock] = []
+        # 지금 스트리밍 중인 답변의 글자(모델이 보낸 그대로) — 끝나면 복사 아이콘에 붙인다
+        self._answer: list[str] = []
+        # 답변 아래 복사 아이콘 줄 [(frame, button)] — 채팅창 폭이 바뀌면 함께 맞춘다
+        self._copy_rows: list[tuple] = []
         # sudo 암호: 메모리에만, 5분까지 재사용(파일로 저장하지 않는다)
         self._sudo_password = None
         self._sudo_password_time = 0.0
@@ -2989,7 +3143,7 @@ class AIBarApp:
         self.chat = tk.Text(
             body, bg=BG, fg=FG, bd=0, highlightthickness=0, wrap="word",
             font=self.font_ui, padx=8, pady=6, insertbackground=FG,
-            spacing1=1, spacing3=3, state="disabled", cursor="arrow",
+            spacing1=1, spacing3=3, state="disabled", cursor="xterm",
         )
         scroll = tk.Scrollbar(body, command=self.chat.yview, width=8, bd=0,
                               bg=PANEL, troughcolor=BG, activebackground="#4a505a")
@@ -3012,6 +3166,12 @@ class AIBarApp:
 
         self.menu = tk.Menu(root, tearoff=0, bg=PANEL, fg=FG,
                             activebackground=ACCENT, activeforeground="white")
+        # 말풍선 본문 — 드래그로 원하는 부분만 선택하고 Ctrl+C / 우클릭으로 복사 (1.2.3)
+        #   비활성(state=disabled) Text 도 선택과 포커스는 받지만, 클래스 바인딩이 아닌
+        #   위젯 바인딩으로 직접 잡아 두면 초점이 어디로 가 있든 확실히 동작한다.
+        for sequence in ("<Control-c>", "<Control-C>"):
+            self.chat.bind(sequence, self._copy_chat_selection, add="+")
+        self.chat.bind("<Configure>", self._sync_copy_rows, add="+")
         self.menu.add_command(label=tr("menu.copy_selection"), command=self._copy_selection)
         self.menu.add_command(label=tr("menu.copy_all"), command=self._copy_all)
         self.menu.add_separator()
@@ -3399,6 +3559,8 @@ class AIBarApp:
         widget = getattr(event, "widget", None)
         if getattr(widget, "is_command_block", False):
             return None  # 블록이 자체 클릭 처리에서 자신에게 포커스를 준다
+        if getattr(widget, "is_copy_button", False):
+            return None  # 복사 아이콘은 누른 일만 하고 입력창 초점을 가져가지 않는다
         if widget is getattr(self, "chat", None):
             try:
                 self.root.focus_force()
@@ -3450,6 +3612,17 @@ class AIBarApp:
             self.menu.tk_popup(event.x_root, event.y_root)
         except Exception:
             pass
+
+    def _copy_chat_selection(self, event=None):
+        """채팅 본문에서 드래그로 고른 부분만 클립보드로 (Ctrl+C)."""
+        try:
+            text = self.chat.get("sel.first", "sel.last")
+        except Exception:
+            return None
+        if text:
+            self._clipboard(text)
+            self._set_status(tr("note.copied"), OK_FG)
+        return "break"
 
     def _copy_selection(self):
         try:
@@ -3946,6 +4119,7 @@ class AIBarApp:
     def _handle(self, event):
         kind = event.get("type")
         if kind == "user":
+            self._finish_answer()   # 이전 답변이 아직 열려 있으면 복사 아이콘부터 달아 둔다
             self._ai_open = False
             self._hide_progress()
             self._append(f"\n{event.get('text', '')}\n", "user")
@@ -3955,14 +4129,16 @@ class AIBarApp:
         elif kind == "delta":
             if not self._ai_open:
                 self._ai_open = True
+                self._answer = []
                 self._append("\n", "ai")
                 self._set_status(tr("status.generating"))
             self._hide_progress()
-            self._append(event.get("text", ""), "ai")
+            text = event.get("text", "")
+            self._answer.append(text)
+            self._append(text, "ai")
         elif kind == "done":
-            self._ai_open = False
+            self._finish_answer()
             self._hide_progress()
-            self._append("\n", ())
             self._set_status(tr("status.idle"))
         elif kind == "pending":
             commands = event.get("commands") or []
@@ -4003,16 +4179,19 @@ class AIBarApp:
             self._append("\n" + tr("note.capture_limit", count=self.session.max_screenshots) + "\n", "note")
             self._set_status(tr("status.idle"))
         elif kind == "error":
+            self._finish_answer()
             self._ai_open = False
             self._hide_progress()
             self._append("\n" + tr("note.error", text=event.get("text", "")) + "\n", "err")
             self._set_status(tr("status.error"), ERR_FG)
         elif kind == "cancelled":
+            self._finish_answer()
             self._ai_open = False
             self._hide_progress()
             self._append("\n" + tr("note.cancelled") + "\n", "note")
             self._set_status(tr("status.idle"))
         elif kind == "idle":
+            self._finish_answer()
             self._ai_open = False
             self._hide_progress()
             self._set_busy(False)
@@ -4112,6 +4291,75 @@ class AIBarApp:
         except Exception as exc:
             self._append("\n" + tr("note.render_error", error=exc) + "\n", "note")
 
+    # --- 답변 복사 아이콘 (1.2.3) -----------------------------------------
+    def _finish_answer(self):
+        """스트리밍이 끝난 답변을 마무리하고, 그 아래에 복사 아이콘을 붙인다.
+
+        복사할 글자는 화면에 그려진 것이 아니라 **모델이 보낸 답변(text) 그대로**를
+        모아 둔 `self._answer` 이다 — 명령 실행 안내·결과가 사이에 끼어도 답변만 깔끔하게 복사된다.
+        """
+        text = "".join(self._answer).strip("\n")
+        self._answer = []
+        if self._ai_open:
+            self._append("\n", ())
+            self._ai_open = False
+        if not text.strip():
+            return None
+        return self._add_copy_row(text)
+
+    def _add_copy_row(self, text: str):
+        """답변 한 개 아래 오른쪽에 단색 복사 표현 아이콘을 붙인다(누르면 그 답변 전체)."""
+        try:
+            row = tk.Frame(self.chat, bg=BG, width=self._copy_row_width(), height=COPY_ROW_HEIGHT)
+            row.pack_propagate(False)
+            button = copy_button_class()(row, text=text, bg=BG, on_copy=self._after_answer_copied)
+            button.pack(side="right", padx=(0, 8))
+            _Tooltip(button, "tip.copy_answer", self.font_tiny)
+            # 창(window) 아이템은 한 글자처럼 놓이므로, 빈 줄의 끝에 넣어 오른쪽 정렬된 줄을 만든다
+            self.chat.configure(state="normal")
+            self.chat.window_create("end", window=row, padx=0, pady=0)
+            self.chat.insert("end", "\n")
+            self.chat.configure(state="disabled")
+            self.chat.see("end")
+            self._copy_rows.append((row, button))
+            return button
+        except Exception as exc:
+            self._append("\n" + tr("note.render_error", error=exc) + "\n", "note")
+            return None
+
+    def _copy_row_width(self) -> int:
+        try:
+            return max(60, int(self.chat.winfo_width() or 0) - 18)
+        except Exception:
+            return 60
+
+    def _sync_copy_rows(self, event=None):
+        """채팅창 폭이 바뀌면 복사 아이콘 줄의 폭을 함께 맞춘다(오른쪽 정렬 유지)."""
+        if not self._copy_rows:
+            return None
+        width = self._copy_row_width()
+        for row, _button in list(self._copy_rows):
+            try:
+                row.configure(width=width)
+            except Exception:
+                pass
+        return None
+
+    def _after_answer_copied(self, text: str = ""):
+        """복사 아이콘을 누른 직후 — 상태 바에 ‘복사됨’을 잠깐 보여 준다."""
+        if self.busy:
+            return None
+        self._set_status(tr("note.copied"), OK_FG)
+        try:
+            self.root.after(1500, lambda: self._set_status(tr("status.idle")))
+        except Exception:
+            pass
+        return None
+
+    def answer_copy_texts(self) -> list[str]:
+        """화면에 올라 있는 답변 복사 아이콘들의 글자 — 테스트·확인용."""
+        return [button.text_content() for _row, button in list(self._copy_rows)]
+
     def _command_chars(self, offset: int = 40) -> int:
         """채팅창 폭에 맞춘 명령어 블록의 글자 수(고정폭 8pt ≈ 7.2px/자)."""
         try:
@@ -4133,6 +4381,7 @@ class AIBarApp:
     def _on_new_chat(self):
         self.session.reset()
         self._ai_open = False
+        self._answer = []
         try:
             self.chat.configure(state="normal")
             self.chat.delete("1.0", "end")
@@ -4142,6 +4391,7 @@ class AIBarApp:
         self.attachments = []
         self._render_chips()
         self._command_blocks = []
+        self._copy_rows = []
         self._welcome()
 
     def _open_settings(self):

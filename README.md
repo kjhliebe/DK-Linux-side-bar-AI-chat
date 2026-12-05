@@ -14,6 +14,8 @@
 - **다국어** *(1.2.0)*: ⚙ 설정 → 언어에서 `한국어 · English · 日本語 · 中文` 선택, 저장 즉시(재시작 없이) UI 전체에 반영
 - **하단 모델 바**: `🤖 ollama · qwen2.5-coder:1.5b` 처럼 아주 작게 표시, `▾` 로 즉시 모델/백엔드 교체
 - **명령어 복사** *(1.2.2)*: 명령어(`$ …`)를 **읽기 전용 블록**으로 그려 마우스로 드래그 선택 → `Ctrl+C` (또는 우클릭 → 선택 복사 / 전체 복사)로 복사합니다. 회색 본문과 똑같이 동작합니다
+- **답변 복사 아이콘** *(1.2.3)*: 답변마다 말풍선 아래 오른쪽에 **단색 선 모양 복사 아이콘**(GTK `edit-copy-symbolic` 느낌)이 붙습니다. 한 번 누르면 그 답변이 **통째로 클립보드**로 복사되고, 아이콘이 잠깐 초록 체크로 바뀝니다(컬러 이모지 아님 · 배포판·테마와 무관하게 같은 모양)
+- **본문 선택 복사** *(1.2.3)*: 말풍선 글자를 마우스로 드래그해 원하는 부분만 골라 `Ctrl+C`, 또는 우클릭 → `선택 복사` / `전체 복사`. 채팅창 커서가 텍스트 모양이라 선택되는 곳인지 바로 보입니다
 - **툴팁 정리** *(1.2.2)*: `✕ ＋ ⚙ 🖥️ 📎 📷 ▾ ◀ ▶` 툴팁이 서랍을 접거나 포커스를 옮겨도 바탕화면에 남지 않습니다(새 툴팁·클릭·포커스 이동·접기마다 전부 지움). 번역이 빠진 툴팁 키도 없습니다
 - **sudo 암호 창** *(1.2.2)*: `sudo` 명령이 암호를 기다리면 작은 입력 창이 떠서 받아 갑니다(터미널 없이 동작, 암호는 메모리에만). `xdotool`·`scrot` 는 deb 의 **Depends** 로 자동 설치
 
@@ -33,7 +35,7 @@
 │ [입력창]                      │
 │ 📎 📷  대기            ■중지 전송⏎│
 ├──────────────────────────────┤
-│ 🤖 ollama · qwen2.5-coder:1.5b ▾  v1.2.2 │
+│ 🤖 ollama · qwen2.5-coder:1.5b ▾  v1.2.3 │
 └──────────────────────────────┘
 ```
 
@@ -50,7 +52,7 @@
 ### 방법 A — deb 패키지 (권장)
 
 ```bash
-sudo apt install ./ai-bar_1.2.2_all.deb
+sudo apt install ./ai-bar_1.2.3_all.deb
 ```
 
 `python3`, `python3-tk` 와 함께 화면 제어 도구 **`xdotool`·`scrot`** 도 자동으로 함께 설치됩니다
@@ -134,6 +136,7 @@ df -h
 - **■ 중지**: 생성·실행 중 언제든 멈춥니다.
 - 명령은 `stdin` 없이 실행되고(대화형 명령이 멈추지 않음) 기본 제한 시간 120초, 출력은 앞뒤만 남기고 잘라 표시합니다.
 - **명령어 복사** *(1.2.2)*: 노란 `$ 명령` 블록을 마우스로 드래그해 `Ctrl+C`, 또는 우클릭 → 선택 복사 / 전체 복사.
+- **답변 복사** *(1.2.3)*: 답변 말풍선 아래 오른쪽의 **단색 복사 아이콘**을 한 번 누르면 그 답변 전체가 클립보드로 들어갑니다(초록 체크로 잠깐 바뀜). 답변 안의 글자는 드래그로 부분 선택 → `Ctrl+C` 도 그대로 됩니다.
 - **sudo 명령** *(1.2.2)*: 관리자 권한이 필요하면(`sudo -n true` 가 실패) 작은 암호 입력 창이 뜹니다.
   받은 암호는 `SUDO_ASKPASS` 도우미로만 넘기고(실행 직후 삭제) 앱 메모리에 5분 재사용하며, 설정 파일에는 저장하지 않습니다.
 
@@ -193,7 +196,7 @@ df -h
 |---|---|
 | 전송 | `Enter` (또는 `전송 ⏎` / `Ctrl+Enter`) |
 | 줄바꿈 | `Shift+Enter` |
-| 복사 | 채팅창·**명령어 블록**을 마우스로 드래그 → `Ctrl+C`, 또는 **우클릭 → 선택 복사 / 전체 복사** *(1.2.2)* |
+| 복사 | ① 답변 아래 **복사 아이콘**을 누르면 그 답변 전체 *(1.2.3)* ② 채팅창·**명령어 블록**을 마우스로 드래그 → `Ctrl+C`, 또는 **우클릭 → 선택 복사 / 전체 복사** |
 | 창 이동 | 상단의 모델명 부분을 **끌어서** 이동 (일반 창은 제목표시줄로도 이동, `borderless: true` 면 상단바로만) |
 | 닫기 | 상단 `✕` |
 | 새 대화 | 상단 `＋` (대화 기록·첨부 초기화) |
@@ -326,6 +329,8 @@ CPU 에서 모델이 처음 메모리에 올라갈 때 몇 초씩 기다리는 �
 | 노란 명령어(`$ …`)를 드래그해도 복사가 안 됨 *(1.2.1 이하)* | 1.2.2 는 명령어를 읽기 전용 블록으로 그려 **드래그 → Ctrl+C** 가 됩니다. 클릭한 뒤 `Ctrl+C`, 또는 우클릭 → 선택 복사 |
 | `서랍으로 접기`·`서랍에서 열기` 툴팁이 화면에 계속 떠 있음 *(1.2.1 이하)* | 1.2.2 에서 고쳤습니다 — 새 툴팁·클릭·포커스 이동·서랍 접기마다 모든 툴팁을 지웁니다 |
 | 툴팁에 `tip.new_chat` 같은 키가 그대로 보임 *(1.2.1 이하)* | 1.2.2 에서 번역을 채웠습니다(한/영/일/중). 번역 키 누락은 테스트가 전수 검사합니다 |
+| 답변을 통째로 복사하려고 매번 드래그해야 함 *(1.2.2 이하)* | 1.2.3 부터 답변마다 말풍선 아래 오른쪽에 **단색 복사 아이콘**이 붙습니다. 한 번 누르면 그 답변 전체가 복사됩니다 |
+| `Ctrl+C` 를 눌렀는데 아무것도 복사되지 않음 | 채팅 본문을 **한 번 누른 뒤** 드래그해 선택하고 `Ctrl+C` 하세요. 1.2.3 은 채팅창에 `Ctrl+C` 를 직접 연결해 포커스가 어디에 있든 동작합니다 |
 | 창이 화면에 안 보임 | 다른 모니터 설정이면 `ai-bar --width 380` 재실행, 상단을 끌어 이동 |
 | 서랍 탭이 반투명이 아니라 까만 탭으로 보임 | 그 환경(컴포지터/WM)이 `-alpha` 를 지원하지 않는 것입니다. 의도된 폴백이며 그대로 쓰면 됩니다 |
 | 서랍 `▶` 가 안 보임 (1.2.0) | 1.2.1 로 업데이트하면 해결됩니다 — 실제 `tkinter` 에 없는 `.packed` 를 읽던 버그였고, 이제 상단 `✕` 옆 `▶` 로도 접을 수 있습니다 |
@@ -342,7 +347,7 @@ CPU 에서 모델이 처음 메모리에 올라갈 때 몇 초씩 기다리는 �
 
 ```bash
 python3 -m py_compile ai_bar.py                 # 문법 검증
-python3 -m unittest discover -s tests -v        # 256개 테스트 (GUI·화면 불필요)
+python3 -m unittest discover -s tests -v        # 275개 테스트 (GUI·화면 불필요)
 ```
 
 - `tests/tk_api_check.py`: **실제 tkinter API 대조 검사** — 앱 코드가 위젯에 쓰는 속성/메서드가 설치된
@@ -362,15 +367,28 @@ python3 -m unittest discover -s tests -v        # 256개 테스트 (GUI·화면 
 ### .deb 다시 만들기
 
 ```bash
-./packaging/build_deb.sh                 # ai-bar_1.2.2_all.deb 생성
-dpkg-deb --info    ai-bar_1.2.2_all.deb  # 메타데이터 확인 (Depends: … xdotool, scrot)
-dpkg-deb --contents ai-bar_1.2.2_all.deb # 포함 파일 확인
-VERSION=1.2.3 ./packaging/build_deb.sh   # 버전 올리기
+./packaging/build_deb.sh                 # ai-bar_1.2.3_all.deb 생성
+dpkg-deb --info    ai-bar_1.2.3_all.deb  # 메타데이터 확인 (Depends: … xdotool, scrot)
+dpkg-deb --contents ai-bar_1.2.3_all.deb # 포함 파일 확인
+VERSION=1.2.4 ./packaging/build_deb.sh   # 버전 올리기
 ```
 
 ---
 
 ## 12. 변경 이력
+
+### 1.2.3 — 답변마다 복사 아이콘 · 본문 드래그 선택 복사
+
+답변을 다른 곳에 붙여 넣기 위해 매번 드래그하던 일을 줄였습니다.
+
+- **답변 복사 아이콘**: 답변이 끝날 때마다 말풍선 아래 오른쪽에 단색 선 모양 복사 아이콘을 붙입니다.
+  - 한 번 누르면 **그 답변 전체**가 클립보드로 들어갑니다(모델이 보낸 글자 그대로 — 중간에 낀 명령 실행 안내·결과는 빠짐).
+  - 복사하면 아이콘이 잠깐 **초록 체크**로 바뀌고 상태 바에 `복사됨` 이 표시됩니다. 마우스를 올리면 밝아지고 툴팁은 현재 언어로 나옵니다.
+  - 컬러 이모지(📋) 대신 **단색 선 아이콘을 캔버스에 직접 그렸습니다** — 이모지 폰트·GTK 테마·배포판에 따라 모양이 달라지지 않고, 테마 아이콘 파일이 없어도 됩니다.
+- **본문 드래그 선택 복사**: 말풍선 글자를 드래그해 원하는 부분만 선택 → `Ctrl+C`(위젯에 직접 바인딩해 초점 문제 없음), 또는 우클릭 → `선택 복사` / `전체 복사`.
+  채팅창 커서를 `xterm` 모양으로 바꿔 선택되는 곳임을 알 수 있게 했습니다.
+- **명령어 블록 복사**(1.2.2)는 그대로 유지됩니다.
+- 버전 1.2.3(`APP_VERSION`·`build_deb.sh`·README), 테스트 19개 추가(총 275개), `ai-bar_1.2.3_all.deb` 재빌드.
 
 ### 1.2.2 — 명령어 복사 · 툴팁 잔상 · sudo 암호 창
 
@@ -454,7 +472,7 @@ VERSION=1.2.3 ./packaging/build_deb.sh   # 버전 올리기
 A single-file tkinter app that docks an ultra-light AI chat sidebar to the right edge of a Linux screen.
 
 ```bash
-sudo apt install ./ai-bar_1.2.2_all.deb   # or: sudo apt install -y python3-tk && python3 ai_bar.py
+sudo apt install ./ai-bar_1.2.3_all.deb   # or: sudo apt install -y python3-tk && python3 ai_bar.py
 ai-bar                                    # runs from the app menu as “AI Bar”
 ```
 
@@ -466,10 +484,11 @@ ai-bar                                    # runs from the app menu as “AI Bar�
 - **Model-load progress (1.2.0)**: while the first token is pending the status bar shows `Loading model… 65% (4s)` plus a thin gauge. It checks Ollama `/api/ps` to tell “loading” from “preparing”, uses real percentages when the stream reports them, and caps at 95% until the first token, then 100% and streaming.
 - **Languages (1.2.0)**: ⚙ → **Language** offers 한국어 / English / 日本語 / 中文 and applies immediately after saving (no restart). The system prompt stays Korean to keep it short; only UI text is translated.
 - **Copyable commands (1.2.2)**: each `$ command` line is a read-only text block — drag over it and press `Ctrl+C`, or right-click for copy selection / copy all. Command rows waiting for `▶ Run` are copyable in full too.
+- **Copy an answer (1.2.3)**: under every answer, at the right of the bubble, there is a small monochrome copy icon (drawn on a canvas, so it looks the same on any theme; no emoji). One click copies that whole answer — exactly the text the model sent, without the command notes and output shown in between — and the icon flashes a green check. Any text in a bubble can still be drag-selected and copied with `Ctrl+C` or the right-click menu.
 - **Tooltips (1.2.2)**: tooltips are tracked globally and hidden on any new tooltip, click, focus loss or drawer collapse, so nothing stays on the desktop; all tooltip strings are translated in the four languages.
 - **sudo (1.2.2)**: when a `sudo` command needs a password, a small password window asks for it and hands it over through a temporary `SUDO_ASKPASS` helper (deleted right after, never written to config). `xdotool` and `scrot` are now `Depends` of the .deb, so screen control works right after install.
 - **Config**: `~/.config/linux-ai-bar/config.json`, file `0600` / folder `0700`. Keys: `language`, `drawer`, `drawer_tab_width`, `drawer_handle_width`, `drawer_alpha_idle`, `drawer_alpha_hover`, `warmup_load_seconds`, `warmup_ready_seconds`, `width`, `borderless` (default `false`), `history_limit`, `timeout`, `command_timeout`.
-- **Tests**: `python3 -m unittest discover -s tests -v` (256 tests, no display needed; the live-Tk smoke test runs when a display and `python3-tk` are available and is skipped otherwise).
+- **Tests**: `python3 -m unittest discover -s tests -v` (275 tests, no display needed; the live-Tk smoke test runs when a display and `python3-tk` are available and is skipped otherwise).
 
 ---
 
